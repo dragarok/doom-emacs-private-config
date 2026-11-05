@@ -563,6 +563,13 @@
          :desc "Collapse → master-claude"      "m" #'claude-workspace-collapse
          :desc "Expand session ↓ into empty slot" "z" #'claude-workspace-expand-down)))
 
+;; EHP live desks: every machine's desk dashboards in one "desks" workspace,
+;; drawn locally from a streamed mirror; s-} / s-{ (or C-c ] / C-c [) step
+;; through them without the key reaching the dashboard.  See lisp/ehp-desks.el.
+(unless IS-ANDROID
+  (autoload 'ehp-desks-open "ehp-desks" nil t)
+  (map! :leader :desc "EHP live desks" "o l" #'ehp-desks-open))
+
 ;; Herdr: the agents run in the Herdr server (so they outlive Emacs and are
 ;; the same ones the terminal client shows); Emacs gets a "herdr" workspace
 ;; with the TUI full-frame and the claude-workspace verbs around it.  SPC j
