@@ -32,8 +32,13 @@
   "EHP live desk dashboards."
   :group 'tools)
 
-(defcustom ehp-desks-repo (expand-file-name "~/workspace/EHP/EHP")
-  "EHP checkout whose .venv runs `utils.live.mirror'."
+(defcustom ehp-desks-repo (expand-file-name "~/workspace/EHP/EHP-viewers")
+  "EHP checkout whose .venv runs `utils.live.mirror'.
+The Mac's viewers' checkout: a worktree on the boxes' own branch
+\(feat/nt8-replacement-quasar-playback), never a development checkout --
+one line of code for the desks and every viewer (doc 28).  Update it with
+  git -C ~/workspace/EHP/EHP-viewers pull --ff-only
+then C-c r in a desk buffer (its .venv links to ~/workspace/EHP/EHP/.venv)."
   :type 'directory)
 
 (defcustom ehp-desks
