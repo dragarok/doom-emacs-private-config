@@ -568,8 +568,14 @@ crossed out otherwise.")
                         'action (lambda (_) (usage-log-call "dashboard" #'day-log-today))
                         'follow-link t
                         'face 'android-homepage-title)
-    ;; The BOOX syncs only in sessions: one now.
+    ;; The BOOX: its books (NeoReader's, last read first), and a sync now --
+    ;; it syncs only in sessions.
     (when (bound-and-true-p IS-ONYX)
+      (insert "    ")
+      (insert-text-button "Books"
+                          'action (lambda (_) (usage-log-call "dashboard" #'boox-books))
+                          'follow-link t
+                          'face 'android-homepage-title)
       (insert "    ")
       (insert-text-button "⟳ Sync"
                           'action (lambda (_) (usage-log-call "dashboard" #'boox-sync-now))

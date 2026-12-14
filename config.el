@@ -446,6 +446,7 @@
   (require 'android-launcher)            ; toolbar buttons as home-screen widgets
   (require 'emacs-home)                  ; Emacs is the launcher (emacs-home/ app)
   (autoload 'boox-sync-now "boox" nil t) ; the BOOX's own background work
+  (autoload 'boox-books "boox" nil t)    ; and its books
   (require 'android-doom-root)           ; M-x doom-root: `doom sync' via su
 
   ;; Smaller font in the terminal buffers ONLY — more columns for the remote
