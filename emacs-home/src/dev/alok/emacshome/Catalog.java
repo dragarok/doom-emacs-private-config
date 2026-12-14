@@ -50,6 +50,16 @@ final class Catalog {
                 long updated = pm.getPackageInfo(ai.packageName, 0).lastUpdateTime;
                 if (png.lastModified() < updated) save(ri.loadIcon(pm), png);
             }
+            // The BOOX's Library (NeoReader's books) has no launcher entry of its own.
+            if (FloatService.EINK) {
+                Intent library = new Intent().setClassName("com.onyx", "com.onyx.common.library.ui.LibraryActivity");
+                ResolveInfo ri = pm.resolveActivity(library, 0);
+                if (ri != null) {
+                    tsv.append("Library\tcom.onyx\tcom.onyx.common.library.ui.LibraryActivity\t\n");
+                    File png = new File(icons, "com.onyx_com.onyx.common.library.ui.LibraryActivity.png");
+                    if (!png.exists()) save(ri.loadIcon(pm), png);
+                }
+            }
             File tmp = new File(DIR, "apps.tsv.tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(tsv.toString().getBytes(StandardCharsets.UTF_8));

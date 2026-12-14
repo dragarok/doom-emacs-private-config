@@ -7,8 +7,11 @@
 ;; Emacs forward and calls `morning-ritual-run'.  A Home press counts too,
 ;; for an unlock the app missed (while it was restarting, say).
 ;;
-;; Once a day: the day it last ran is kept in `morning-ritual-file', so an
-;; Emacs restarted later that day does not run it again.
+;; Once a day, on whichever device comes first: each device writes the day
+;; it ran to its own morning_ritual_ran_HOST.txt in the synced logs folder
+;; (one writer per file), and a device runs it only when none has today.
+;; So Hacker News read on the phone doesn't open again on the BOOX, which
+;; asks only once its sync has brought the phone's mark (FloatService).
 
 ;;; Code:
 
@@ -23,10 +26,29 @@
 (defvar morning-ritual-from 3
   "Hour the morning starts: the first unlock from then on runs the ritual.")
 
-(defvar morning-ritual-file
+(defvar morning-ritual-file nil
+  "Where this device writes the day it ran the ritual, as YYYY-MM-DD.
+Nil: morning_ritual_ran_HOST.txt in `org-logs-directory', which syncs.")
+
+(defvar morning-ritual--old-file
   (expand-file-name "morning-ritual"
                     (or (bound-and-true-p doom-data-dir) user-emacs-directory))
-  "Holds the day the ritual last ran, as YYYY-MM-DD.")
+  "Where the day was kept before it synced; still read.")
+
+(defun morning-ritual--file ()
+  (or morning-ritual-file
+      (expand-file-name (format "morning_ritual_ran_%s.txt" (system-name))
+                        (or (bound-and-true-p org-logs-directory)
+                            (bound-and-true-p doom-data-dir) user-emacs-directory))))
+
+(defun morning-ritual--marks ()
+  "Every device's mark: this one's file, the others' beside it, the old one."
+  (let ((mine (morning-ritual--file)))
+    (delete-dups
+     (append (list mine morning-ritual--old-file)
+             (and (file-directory-p (file-name-directory mine))
+                  (directory-files (file-name-directory mine) t
+                                   "\\`morning_ritual_ran_[^.]+\\.txt\\'"))))))
 
 (defvar morning-ritual-errors
   (expand-file-name (format "morning_ritual_errors_%s.txt" (system-name))
@@ -38,16 +60,18 @@
   (format-time-string "%F" (time-subtract (or time (current-time))
                                           (* 3600 morning-ritual-from))))
 
-(defun morning-ritual--last ()
-  "The day the ritual last ran, or nil."
-  (when (file-readable-p morning-ritual-file)
-    (with-temp-buffer
-      (insert-file-contents morning-ritual-file)
-      (string-trim (buffer-string)))))
+(defun morning-ritual--days ()
+  "The days the ritual last ran, one per device's mark."
+  (delq nil (mapcar (lambda (file)
+                      (when (file-readable-p file)
+                        (with-temp-buffer
+                          (insert-file-contents file)
+                          (string-trim (buffer-string)))))
+                    (morning-ritual--marks))))
 
 (defun morning-ritual-due-p ()
-  "Non-nil when today's ritual has not run yet."
-  (not (equal (morning-ritual--last) (morning-ritual--day))))
+  "Non-nil when no device has run today's ritual yet."
+  (not (member (morning-ritual--day) (morning-ritual--days))))
 
 (defun morning-ritual-run (&optional force)
   "Run today's ritual unless it has already run; with FORCE, run it anyway.
@@ -55,8 +79,9 @@ Interactively, it always runs."
   (interactive (list t))
   (when (or force (morning-ritual-due-p))
     ;; Marked first: an unlock and a Home press a moment apart run it once.
-    (make-directory (file-name-directory morning-ritual-file) t)
-    (with-temp-file morning-ritual-file (insert (morning-ritual--day) "\n"))
+    (let ((file (morning-ritual--file)))
+      (make-directory (file-name-directory file) t)
+      (with-temp-file file (insert (morning-ritual--day) "\n")))
     ;; The app calls in through emacsclient's process filter: get out of it.
     (run-at-time 0 nil #'morning-ritual--open)
     t))

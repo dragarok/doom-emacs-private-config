@@ -17,6 +17,11 @@
                        (string-prefix-p "POCO" android-build-fingerprint))
   "Are we running on a POCO phone?")
 
+;; The phone and the BOOX both answer "localhost", so files named for the
+;; machine in the synced ~/org (usage_log_HOST.tsv and the like) were written
+;; by both and conflicted.  The phone keeps "localhost": its history is there.
+(when IS-ONYX (setq system-name "boox"))
+
 ;; ============================================================
 ;; BASIC SETTINGS
 ;; ============================================================
@@ -440,6 +445,7 @@
   (require 'android-homepage)
   (require 'android-launcher)            ; toolbar buttons as home-screen widgets
   (require 'emacs-home)                  ; Emacs is the launcher (emacs-home/ app)
+  (autoload 'boox-sync-now "boox" nil t) ; the BOOX's own background work
   (require 'android-doom-root)           ; M-x doom-root: `doom sync' via su
 
   ;; Smaller font in the terminal buffers ONLY — more columns for the remote

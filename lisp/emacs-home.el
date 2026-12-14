@@ -314,14 +314,28 @@ Loads the day log then, a moment after, rather than at startup."
   "Called by the app on every Home press: back to whatever was open.
 Only a minibuffer is closed; the toolbar's Home button is the homepage."
   (usage-log "home" "home")
-  (emacs-home--close-past-days)
+  ;; The phone closes the days; two devices writing one daily note conflict.
+  (unless (bound-and-true-p IS-ONYX) (emacs-home--close-past-days))
   (when (+dashboard-buffer-p (window-buffer (selected-window)))
     ;; Called from emacsclient's process filter, so get out of it first.
     (run-at-time 0 nil #'+dashboard-reload t))  ; fresh clock line
   (when (active-minibuffer-window)
     (run-at-time 0 nil #'abort-recursive-edit))
-  ;; The app runs it on unlocking; this is for an unlock it missed.
-  (morning-ritual-run)
+  ;; The app runs it on unlocking; this is for an unlock it missed.  Not
+  ;; on the BOOX: there the app asks only after a sync has brought what the
+  ;; phone did (`emacs-home-synced').
+  (unless (bound-and-true-p IS-ONYX) (morning-ritual-run))
+  nil)
+
+(defun emacs-home-synced ()
+  "The BOOX's app calls this once its data is fresh: after Boox Bridge's
+sync following an unlock, or at an unlock with no sync due.  What is
+once a day for all devices happens here, if no device has done it yet:
+the morning ritual, and in the evening the review reminder."
+  (when (morning-ritual-due-p)
+    (morning-ritual-run))
+  (when (fboundp 'daily-review-nag)
+    (run-at-time 2 nil (lambda () (with-demoted-errors "daily-review-nag: %S" (daily-review-nag)))))
   nil)
 
 (defvar emacs-home--started nil
@@ -554,6 +568,13 @@ crossed out otherwise.")
                         'action (lambda (_) (usage-log-call "dashboard" #'day-log-today))
                         'follow-link t
                         'face 'android-homepage-title)
+    ;; The BOOX syncs only in sessions: one now.
+    (when (bound-and-true-p IS-ONYX)
+      (insert "    ")
+      (insert-text-button "⟳ Sync"
+                          'action (lambda (_) (usage-log-call "dashboard" #'boox-sync-now))
+                          'follow-link t
+                          'face 'android-homepage-title))
     ;; The phone's Bypass Charging tile; the BOOX has none.
     (when (and (eq system-type 'android) (not (bound-and-true-p IS-ONYX)))
       (insert "    ")

@@ -74,10 +74,13 @@ public class FloatService extends Service {
     // island listens for the answer; a tap answers as saying it would.
     private static final File VOICE_CONFIRM = new File(Catalog.DIR, "voice-confirm.tsv");
     // In org, so it syncs to the Mac and is backed up; read by day-log.el.
-    private static final File FOREGROUND = new File("/sdcard/org/logs/foreground_localhost.tsv");
+    // Named for the machine, as Emacs names its logs: the phone and the BOOX
+    // must not write one synced file.
+    private static final String HOST = "ONYX".equals(Build.MANUFACTURER) ? "boox" : "localhost";
+    private static final File FOREGROUND = new File("/sdcard/org/logs/foreground_" + HOST + ".tsv");
     // usage-log.el's file for this machine: Emacs's `system-name' here is
     // "localhost".  We share Emacs's user, so its storage access too.
-    private static final File USAGE = new File("/sdcard/org/logs/usage_log_localhost.tsv");
+    private static final File USAGE = new File("/sdcard/org/logs/usage_log_" + HOST + ".tsv");
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
@@ -157,6 +160,11 @@ public class FloatService extends Service {
         // The screen going off is the end of anything being said: never a microphone left on.
         registerReceiver(screenOff, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         registerReceiver(unlocked, new android.content.IntentFilter(Intent.ACTION_USER_PRESENT));
+        if (EINK) {
+            android.content.IntentFilter f = new android.content.IntentFilter(BRIDGE_SYNCING);
+            f.addAction(BRIDGE_SYNCED);
+            registerReceiver(bridge, f);
+        }
         bg.execute(() -> Reminders.schedule(this));  // alarms don't outlive a reboot
         // Restarted: Android may have stopped binding the island's accessibility
         // service, leaving the island under the status bar, deaf to taps.
@@ -179,6 +187,7 @@ public class FloatService extends Service {
         if (observer != null) observer.stopWatching();
         try { unregisterReceiver(screenOff); } catch (Exception e) { /* not registered */ }
         try { unregisterReceiver(unlocked); } catch (Exception e) { /* not registered */ }
+        try { unregisterReceiver(bridge); } catch (Exception e) { /* not registered */ }
         if (widgets != null) widgets.stop();
         if (island != null) wm.removeView(island);
         if (strip != null) strip.detach();
@@ -207,9 +216,46 @@ public class FloatService extends Service {
      *  today's has run). */
     private final android.content.BroadcastReceiver unlocked = new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            bg.execute(FloatService.this::morning);
+            if (!EINK) { bg.execute(FloatService.this::morning); return; }
+            // The BOOX syncs only now and then: Boox Bridge starts a sync on
+            // an unlock when its last is over 3 hours old.  Wait for it, so
+            // what the phone did today (Hacker News read, review written)
+            // counts here; with none starting, what's here is fresh enough.
+            main.postDelayed(() -> {
+                if (!syncing) bg.execute(FloatService.this::fresh);
+                else main.postDelayed(staleSync, 7 * 60_000);
+            }, 4_000);
         }
     };
+
+    /** Boox Bridge's sync sessions, start and end (the BOOX). */
+    static final String BRIDGE_SYNCING = "local.boox.bridge.SYNCING", BRIDGE_SYNCED = "local.boox.bridge.SYNCED";
+    private volatile boolean syncing;
+    private final android.content.BroadcastReceiver bridge = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (BRIDGE_SYNCING.equals(i.getAction())) { syncing = true; return; }
+            syncing = false;
+            main.removeCallbacks(staleSync);
+            // Only with someone there to see it: a sync at screen off waits for the unlock.
+            if (getSystemService(android.os.PowerManager.class).isInteractive())
+                bg.execute(FloatService.this::fresh);
+        }
+    };
+    /** A sync that never said it ended. */
+    private final Runnable staleSync = () -> {
+        if (syncing) { syncing = false; bg.execute(this::fresh); }
+    };
+
+    /** The BOOX's notes are as fresh as they get: what is once a day for all
+     *  devices, if none has done it yet (emacs-home-synced). */
+    private void fresh() {
+        String due = Emacs.evalReply(this, "(and (fboundp 'morning-ritual-due-p) (morning-ritual-due-p))");
+        if ("t".equals(due)) {
+            Intent emacs = getPackageManager().getLaunchIntentForPackage(Emacs.PACKAGE);
+            if (emacs != null) startActivity(emacs.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+        Emacs.eval(this, "(when (fboundp 'emacs-home-synced) (emacs-home-synced))");
+    }
 
     private void morning() {
         String due = Emacs.evalReply(this, "(and (fboundp 'morning-ritual-due-p) (morning-ritual-due-p))");

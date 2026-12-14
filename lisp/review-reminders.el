@@ -223,22 +223,26 @@ you added to it."
   (when (and daily-review--nag-pending (frame-focus-state))
     (run-at-time 1 nil #'daily-review--start)))
 
-(when (eq system-type 'android)
+;; Not on the BOOX: its copy of the notes is only as fresh as its last
+;; sync, so it reminds only after one (`emacs-home-synced').
+(when (and (eq system-type 'android) (not (bound-and-true-p IS-ONYX)))
   (run-at-time 60 (* 60 daily-review-nag-minutes)
                (lambda () (with-demoted-errors "daily-review-nag: %S" (daily-review-nag))))
   (add-function :after after-focus-change-function #'daily-review--on-focus))
 
-;; Auto-start the reminder systems
-(add-hook 'emacs-startup-hook 'start-daily-review-reminders)
-(add-hook 'emacs-startup-hook 'start-weekly-review-reminders)
+;; Auto-start the reminder systems (on the BOOX, see above).
+(unless (bound-and-true-p IS-ONYX)
+  (add-hook 'emacs-startup-hook 'start-daily-review-reminders)
+  (add-hook 'emacs-startup-hook 'start-weekly-review-reminders))
 
 ;; Also check periodically in case timers get lost
-(run-with-idle-timer 3600 t  ; Check every hour when idle
-                     (lambda ()
-                       (unless daily-review-reminder-timer
-                         (start-daily-review-reminders))
-                       (unless weekly-review-reminder-timer
-                         (start-weekly-review-reminders))))
+(unless (bound-and-true-p IS-ONYX)
+  (run-with-idle-timer 3600 t  ; Check every hour when idle
+                       (lambda ()
+                         (unless daily-review-reminder-timer
+                           (start-daily-review-reminders))
+                         (unless weekly-review-reminder-timer
+                           (start-weekly-review-reminders)))))
 
 (provide 'review-reminders)
 ;;; review-reminders.el ends here

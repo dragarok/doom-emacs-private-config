@@ -44,8 +44,20 @@ public class LaunchActivity extends Activity {
                     startActivity(launchable.setClassName(seg.get(0), seg.get(1))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                                       | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
-                    break;
+                    finish();
+                    return;
                 }
+            }
+            // Not a launcher entry: another app's exported screen (the BOOX's
+            // Library), never one of our own user's.
+            try {
+                android.content.pm.ActivityInfo ai = getPackageManager().getActivityInfo(
+                        new android.content.ComponentName(seg.get(0), seg.get(1)), 0);
+                if (ai.exported && ai.applicationInfo.uid != android.os.Process.myUid())
+                    startActivity(new Intent().setClassName(seg.get(0), seg.get(1))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception e) {
+                android.util.Log.w("EmacsHome", "launch " + uri, e);
             }
         }
         finish();
