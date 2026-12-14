@@ -405,6 +405,11 @@
 (require 'kairoam-notes)
 (require 'booxnoter)
 (require 'notable)
+(map! :leader
+      :prefix "n"
+      (:prefix ("h" . "handwriting")
+       :desc "Write by hand, link it here" "h" #'notable-handwrite
+       :desc "Link a page or notebook"     "l" #'notable-insert-link))
 (require 'diary-events)
 (require 'qsv-csv)
 (require 'org-project-helpers)

@@ -1,558 +1,370 @@
-;;; notable.el --- PKM integration for Notable e-ink notebook -*- lexical-binding: t; -*-
-
-;; Author: Alok Regmi
-;; Version: 1.0.0
-;; Package-Requires: ((emacs "28.1") (transient "0.4.0"))
+;;; notable.el --- Handwritten Notable pages in org notes -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; A transient-based interface for managing Notable notebooks from Emacs.
-;; Device-aware: different features available on Boox, Android, and desktop.
+;; Notable (com.ethran.notable, upstream 0.2.8) on the BOOX keeps its pages in
+;; a SQLite database, which Syncthing brings to the Mac (~/Notes/notabledb).
+;; Emacs reads a private copy of it, never the file Notable or Syncthing writes.
 ;;
-;; Feature availability:
-;; - Create (folder/book/page): Boox only (IS-ONYX)
-;; - Open/Export: Any Android device (IS-ANDROID)
-;; - Insert links: All devices (desktop, Android, Boox)
-;; - Sync index: Any Android device (IS-ANDROID)
+;; SPC n h h  `notable-handwrite'
+;;   On the BOOX: Notable opens; write, come back to Emacs, and links to the
+;;   pages you wrote go where point was.  Elsewhere: as SPC n h l.
+;; SPC n h l  `notable-insert-link'
+;;   Link a page, a sitting (pages of one notebook written one after another,
+;;   say in a meeting) or a whole notebook, newest first.  On the Mac each page
+;;   comes with its picture and first lines; a page not read yet is read in
+;;   the background (notable-twins.py, that notebook only) and they follow.
+;;
+;; Links are Notable's own, as its "Copy link" makes them: notable://page/ID
+;; and notable://book/ID.  On the BOOX they open Notable there; elsewhere they
+;; go to the page's heading in notes/hw_*.org, whose ID is the page's.
 
 ;;; Code:
 
-(require 'transient)
-(require 'json)
-(require 'org-id)
+(require 'cl-lib)
+(require 'subr-x)
+(require 'ol)
 
-;;;; Device Detection
-;; These variables should be defined in config.el, but we provide fallbacks
+(defvar IS-ANDROID (eq system-type 'android))
+(defvar IS-ONYX (and IS-ANDROID (boundp 'android-build-fingerprint)
+                     (string-prefix-p "ONYX" android-build-fingerprint)))
 
-(defvar IS-ANDROID (eq system-type 'android)
-  "Are we running on Android?")
+(defgroup notable nil "Notable's handwritten pages in org notes." :group 'org)
 
-(defvar IS-ONYX (and (boundp 'IS-ANDROID) IS-ANDROID
-                     (boundp 'android-build-fingerprint)
-                     (string-prefix-p "ONYX" android-build-fingerprint))
-  "Are we running on an Onyx Boox e-reader?")
+(defcustom notable-database
+  (if IS-ANDROID "/sdcard/Documents/notabledb/app_database"
+    (expand-file-name "~/Notes/notabledb/app_database"))
+  "Notable's database: on the BOOX its own, on the Mac Syncthing's copy."
+  :type 'file)
 
-;;;; Configuration
+(defcustom notable-excerpts (not IS-ANDROID)
+  "Whether a linked page brings its picture and first lines."
+  :type 'boolean)
 
-(defgroup notable nil
-  "Notable e-ink notebook integration."
-  :group 'applications)
+(defcustom notable-excerpt-lines 4
+  "Lines of a page's text shown under its link."
+  :type 'integer)
 
-(defcustom notable-index-file
-  (if IS-ANDROID
-      (expand-file-name "Documents/notabledb/notable-index.json"
-                        (or (getenv "EXTERNAL_STORAGE") "/sdcard"))
-    (expand-file-name "~/Notes/notabledb/notable-index.json"))
-  "Path to the Notable index JSON file.
-On Android: Documents/notabledb/notable-index.json
-On desktop: ~/Notes/notabledb/notable-index.json"
-  :type '(choice file (const nil))
-  :group 'notable)
+(defcustom notable-sitting-gap 30
+  "Minutes between two pages of one sitting, at most."
+  :type 'integer)
 
-(defcustom notable-export-directory
-  (if IS-ANDROID
-      (expand-file-name "Documents/notable"
-                        (or (getenv "EXTERNAL_STORAGE") "/sdcard"))
-    (expand-file-name "~/Notes/notable"))
-  "Directory where Notable exports are stored.
-On Android: Documents/notable
-On desktop: ~/Notes/notable"
-  :type 'directory
-  :group 'notable)
+(defcustom notable-twins-script
+  (expand-file-name "~/.doom.d/handwriting/notable-twins.py")
+  "Reads pages into notes/hw_*.org (on the Mac)."
+  :type 'file)
 
-;;;; Index Reading
+(defvar org-directory)
+(declare-function android-browse-url "androidfns.c")
 
-(defvar notable--index-cache nil
-  "Cached Notable index data.")
+(defconst notable--package "com.ethran.notable")
+(defconst notable--uuid "[0-9a-f]\\{8\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{4\\}-[0-9a-f]\\{12\\}")
 
-(defvar notable--index-mtime nil
-  "Last modification time of the index file.")
+(defun notable--now-ms () (truncate (* 1000 (float-time))))
 
-(defun notable--read-index ()
-  "Read and cache the Notable index.
-Returns cached data if file hasn't changed."
-  (when (and notable-index-file (file-exists-p notable-index-file))
-    (let ((mtime (file-attribute-modification-time
-                  (file-attributes notable-index-file))))
-      (when (or (null notable--index-cache)
-                (not (equal mtime notable--index-mtime)))
-        (setq notable--index-cache (json-read-file notable-index-file))
-        (setq notable--index-mtime mtime)))
-    notable--index-cache))
+;;;; The database
 
-(defun notable--get-folders ()
-  "Get list of folders from index."
-  (when-let ((index (notable--read-index)))
-    (append (alist-get 'folders index) nil)))
+(defvar notable--cache nil "(STAMP . PAGES) from the last read of the database.")
 
-(defun notable--get-notebooks ()
-  "Get list of notebooks from index."
-  (when-let ((index (notable--read-index)))
-    (append (alist-get 'notebooks index) nil)))
+(defun notable--stamp ()
+  (mapcar (lambda (suffix)
+            (let ((f (concat notable-database suffix)))
+              (and (file-exists-p f) (file-attribute-modification-time (file-attributes f)))))
+          '("" "-wal")))
 
-(defun notable--get-pages ()
-  "Get list of pages from index."
-  (when-let ((index (notable--read-index)))
-    (append (alist-get 'pages index) nil)))
+(defun notable--with-copy (fn)
+  "Call FN with a private copy of Notable's database open."
+  (unless (and (fboundp 'sqlite-available-p) (sqlite-available-p))
+    (user-error "This Emacs has no SQLite"))
+  (unless (file-exists-p notable-database)
+    (user-error "No Notable database at %s" notable-database))
+  (let ((dir (make-temp-file "notable-" t)))
+    (unwind-protect
+        (let ((copy (expand-file-name "app_database" dir)))
+          (copy-file notable-database copy t)
+          (when (file-exists-p (concat notable-database "-wal"))   ; the latest writes
+            (copy-file (concat notable-database "-wal") (concat copy "-wal") t))
+          (let ((db (sqlite-open copy)))
+            (unwind-protect (funcall fn db) (sqlite-close db))))
+      (delete-directory dir t))))
 
-(defun notable--get-export-formats ()
-  "Get available export formats."
-  (if-let ((index (notable--read-index)))
-      (append (alist-get 'exportFormats index) nil)
-    '("pdf" "png" "jpg" "xopp")))
+(defun notable--pages ()
+  "Pages with ink, newest first.  Each a plist: :id, :book (its id), :title
+(the notebook's, nil for a quick page), :n (page number), :first and :last
+\(when it was first and last written in, ms)."
+  (let ((stamp (notable--stamp)))
+    (if (equal stamp (car notable--cache))
+        (cdr notable--cache)
+      (let ((pages
+             (notable--with-copy
+              (lambda (db)
+                (let ((books (make-hash-table :test #'equal)))
+                  (dolist (row (sqlite-select db "SELECT id, title, pageIds FROM Notebook"))
+                    (puthash (nth 0 row)
+                             (cons (nth 1 row)
+                                   (append (ignore-errors (json-parse-string (nth 2 row))) nil))
+                             books))
+                  (mapcar
+                   (lambda (row)
+                     (pcase-let* ((`(,id ,book ,first ,last) row)
+                                  (`(,title . ,ids) (and book (gethash book books))))
+                       (list :id id :book book :title title
+                             :n (let ((i (cl-position id ids :test #'equal))) (and i (1+ i)))
+                             :first first :last last)))
+                   (sqlite-select db "SELECT p.id, p.notebookId, min(s.createdAt), max(s.updatedAt)
+                                      FROM Page p JOIN Stroke s ON s.pageId = p.id
+                                      GROUP BY p.id ORDER BY max(s.updatedAt) DESC")))))))
+        (setq notable--cache (cons stamp pages))
+        pages))))
 
-;;;; Deep Link Invocation
+(defun notable--label (page)
+  "What Notable's own \"Copy link\" calls PAGE."
+  (if (plist-get page :title)
+      (format "%s, p. %s" (plist-get page :title) (or (plist-get page :n) "?"))
+    (format "Quick page of %s" (format-time-string "%b %-d" (/ (plist-get page :first) 1000.0)))))
 
-(defun notable--invoke-link (url)
-  "Invoke a Notable deep link URL.
-On Android, uses `am start`. On other platforms, just shows the link."
-  (if IS-ANDROID
-      (start-process "notable" nil
-                     "am" "start" "-a" "android.intent.action.VIEW"
-                     "-d" url)
-    (message "Notable link (not on Android): %s" url)))
+(defun notable--in-order (pages)
+  (sort (copy-sequence pages)
+        (lambda (a b)
+          (let ((ta (or (plist-get a :title) "")) (tb (or (plist-get b :title) "")))
+            (if (equal ta tb)
+                (< (or (plist-get a :n) (plist-get a :first)) (or (plist-get b :n) (plist-get b :first)))
+              (string< ta tb))))))
 
-;;;; Android Operations (Open, Export, Sync)
+(defun notable--sittings (pages)
+  "Runs of two or more pages of one notebook written one after another,
+no more than `notable-sitting-gap' minutes apart."
+  (let ((gap (* 60000 notable-sitting-gap)) out)
+    (dolist (group (seq-group-by (lambda (p) (plist-get p :book)) pages))
+      (when (car group)
+        (let (run end)
+          (dolist (p (sort (copy-sequence (cdr group))
+                           (lambda (a b) (< (plist-get a :first) (plist-get b :first)))))
+            (if (and run (<= (plist-get p :first) (+ end gap)))
+                (progn (push p run) (setq end (max end (plist-get p :last))))
+              (when (cdr run) (push (nreverse run) out))
+              (setq run (list p) end (plist-get p :last))))
+          (when (cdr run) (push (nreverse run) out)))))
+    out))
 
-(defun notable-sync-index ()
-  "Force Notable to refresh its index."
-  (interactive)
-  (unless IS-ANDROID
-    (user-error "Sync only available on Android"))
-  (notable--invoke-link "notable://sync-index")
-  (message "Syncing Notable index...")
-  (run-at-time 3 nil (lambda ()
-                       (setq notable--index-cache nil)
-                       (notable--read-index)
-                       (message "Notable index refreshed"))))
+;;;; The pages' twins in org (written by notable-twins.py)
 
-(defun notable-open-page (page-id)
-  "Open a page by PAGE-ID."
-  (interactive
-   (list (notable--select-page "Open page: ")))
-  (unless IS-ANDROID
-    (user-error "Open only available on Android"))
-  (when page-id
-    (notable--invoke-link (format "notable://page-%s" page-id))))
+(defun notable--notes-dir ()
+  (or (bound-and-true-p org-roam-directory) (expand-file-name "notes" org-directory)))
 
-(defun notable-open-book (book-id)
-  "Open a book by BOOK-ID."
-  (interactive
-   (list (notable--select-notebook "Open book: ")))
-  (unless IS-ANDROID
-    (user-error "Open only available on Android"))
-  (when book-id
-    (notable--invoke-link (format "notable://book-%s" book-id))))
+(defun notable--twins ()
+  "Page and notebook id -> plist :file :pos :title :picture :text.
+Read from notes/hw_*.org."
+  (let ((twins (make-hash-table :test #'equal)))
+    (dolist (file (directory-files (notable--notes-dir) t "\\`hw_.*\\.org\\'"))
+      (unless (string-match-p "sync-conflict" file)
+        (with-temp-buffer
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (while (re-search-forward (concat "^:ID:[ \t]+\\(" notable--uuid "\\)[ \t]*$") nil t)
+            (let* ((id (match-string 1))
+                   (heading (save-excursion
+                              (and (re-search-backward "^\\*+ \\(.*?\\)\\(?:[ \t]+:[[:alnum:]_@#%:]+:\\)?[ \t]*$" nil t)
+                                   (cons (point) (match-string 1)))))
+                   (start (if heading (car heading) (point-min)))
+                   (end (save-excursion (if (re-search-forward "^\\* " nil t) (match-beginning 0) (point-max))))
+                   (title (or (cdr heading)
+                              (save-excursion (goto-char (point-min))
+                                              (and (re-search-forward "^#\\+title:[ \t]*\\(.*\\)$" nil t)
+                                                   (match-string 1))))))
+              (save-excursion
+                (puthash id
+                         (list :file file :pos start :title title
+                               :picture (and heading
+                                             (re-search-forward "\\[\\[file:\\([^]]+\\.\\(?:png\\|jpe?g\\)\\)\\]\\]" end t)
+                                             (expand-file-name (match-string 1) (file-name-directory file)))
+                               :text (progn (goto-char start)
+                                            (and heading
+                                                 (re-search-forward "^#\\+begin_transcript\n\\(\\(?:.*\n\\)*?\\)#\\+end_transcript" end t)
+                                                 (string-trim (match-string 1)))))
+                         twins)))))))
+    twins))
 
-(defun notable-export-page (page-id format)
-  "Export PAGE-ID to FORMAT."
-  (interactive
-   (list (notable--select-page "Export page: ")
-         (completing-read "Format: " (notable--get-export-formats) nil t)))
-  (unless IS-ANDROID
-    (user-error "Export only available on Android"))
-  (when page-id
-    (notable--invoke-link (format "notable://export/page/%s?format=%s" page-id format))
-    (message "Exporting page as %s..." format)))
+;;;; Inserting links
 
-(defun notable-export-book (book-id format)
-  "Export BOOK-ID to FORMAT."
-  (interactive
-   (list (notable--select-notebook "Export book: ")
-         (completing-read "Format: " (notable--get-export-formats) nil t)))
-  (unless IS-ANDROID
-    (user-error "Export only available on Android"))
-  (when book-id
-    (notable--invoke-link (format "notable://export/book/%s?format=%s" book-id format))
-    (message "Exporting book as %s..." format)))
+(defvar notable--awaiting nil "(PAGE MARKER) whose pages are being read, to get their excerpt.")
+(defvar notable--reading nil "The notable-twins process, while one runs.")
 
-;;;; Boox-Only Operations (Create)
+(defun notable--excerpt (twin)
+  "TWIN's picture and first lines, as org, relative to this buffer's file."
+  (let* ((lines (seq-take (seq-remove #'string-blank-p (split-string (or (plist-get twin :text) "") "\n"))
+                          notable-excerpt-lines))
+         (picture (plist-get twin :picture)))
+    (concat (and picture (file-exists-p picture) (format "[[file:%s]]\n" (file-relative-name picture)))
+            (and lines (format "#+begin_quote\n%s\n#+end_quote\n" (string-join lines "\n"))))))
 
-(defun notable-create-folder (name &optional parent-name)
-  "Create a new folder with NAME, optionally under PARENT-NAME."
-  (interactive
-   (let* ((parent (notable--select-folder "Parent folder (empty for root): " t))
-          (name (read-string "Folder name: ")))
-     (list name parent)))
-  (unless IS-ONYX
-    (user-error "Create folder only available on Boox"))
-  (let ((url (if parent-name
-                 (format "notable://new-folder?name=%s&parent=%s"
-                         (url-hexify-string name)
-                         (url-hexify-string parent-name))
-               (format "notable://new-folder?name=%s"
-                       (url-hexify-string name)))))
-    (notable--invoke-link url)
-    (message "Created folder: %s" name)))
-
-(defun notable-create-book (name &optional folder-name)
-  "Create a new book with NAME, optionally in FOLDER-NAME."
-  (interactive
-   (let* ((folder (notable--select-folder "Folder (empty for root): " t))
-          (name (read-string "Book name: ")))
-     (list name folder)))
-  (unless IS-ONYX
-    (user-error "Create book only available on Boox"))
-  (let ((url (if folder-name
-                 (format "notable://new-book?name=%s&folder=%s"
-                         (url-hexify-string name)
-                         (url-hexify-string folder-name))
-               (format "notable://new-book?name=%s"
-                       (url-hexify-string name)))))
-    (notable--invoke-link url)
-    (message "Created book: %s" name)))
-
-(defun notable-create-page (&optional name folder-name)
-  "Create a new quick page with optional NAME in FOLDER-NAME."
-  (interactive
-   (let* ((folder (notable--select-folder "Folder (empty for root): " t))
-          (name (read-string "Page name (optional): ")))
-     (list (if (string-empty-p name) nil name) folder)))
-  (unless IS-ONYX
-    (user-error "Create page only available on Boox"))
-  (let* ((uuid (org-id-uuid))
-         (url (concat "notable://new-page/" uuid
-                      (when (or name folder-name) "?")
-                      (when name (format "name=%s" (url-hexify-string name)))
-                      (when (and name folder-name) "&")
-                      (when folder-name (format "folder=%s" (url-hexify-string folder-name))))))
-    (notable--invoke-link url)
-    (notable--insert-link uuid name)
-    (message "Created page: %s" (or name uuid))))
-
-(defun notable-create-page-in-book (book-id &optional name)
-  "Create a new page in BOOK-ID with optional NAME."
-  (interactive
-   (let* ((book-id (notable--select-notebook "Book: "))
-          (name (read-string "Page name (optional): ")))
-     (list book-id (if (string-empty-p name) nil name))))
-  (unless IS-ONYX
-    (user-error "Create page only available on Boox"))
-  (when book-id
-    (let* ((uuid (org-id-uuid))
-           (url (format "notable://book/%s/new-page/%s%s"
-                        book-id uuid
-                        (if name (format "?name=%s" (url-hexify-string name)) ""))))
-      (notable--invoke-link url)
-      (notable--insert-link uuid name)
-      (message "Created page in book: %s" (or name uuid)))))
-
-;;;; Universal Operations (Insert Links)
-
-(defun notable--insert-link (page-id name)
-  "Insert an org-mode link for PAGE-ID with NAME at point."
-  (let ((link (format "notable://page-%s" page-id))
-        (desc (or name "Notable Page")))
-    (insert (format "[[%s][%s]]" link desc))))
-
-(defun notable-insert-page-link ()
-  "Select an existing page and insert a link to it."
-  (interactive)
-  (let* ((page-id (notable--select-page "Link to page: "))
-         (pages (notable--get-pages))
-         (page (seq-find (lambda (p) (string= (alist-get 'id p) page-id)) pages))
-         (name (alist-get 'name page)))
-    (when page-id
-      (notable--insert-link page-id name))))
-
-(defun notable-insert-book-link ()
-  "Select an existing book and insert a link to it."
-  (interactive)
-  (let* ((book-id (notable--select-notebook "Link to book: "))
-         (notebooks (notable--get-notebooks))
-         (book (seq-find (lambda (b) (string= (alist-get 'id b) book-id)) notebooks))
-         (name (alist-get 'name book)))
-    (when book-id
-      (insert (format "[[notable://book-%s][%s]]" book-id (or name "Notable Book"))))))
-
-;;;; View Exported Files (All Devices)
-
-(defun notable--sanitize-filename (name)
-  "Sanitize NAME for use as a filename."
-  (replace-regexp-in-string "[<>:\"/\\|?*]" "_" name))
-
-(defun notable--find-page-exports (page-id)
-  "Find all exported files for PAGE-ID.
-Returns alist of (format . filepath) pairs."
-  (let* ((pages (notable--get-pages))
-         (notebooks (notable--get-notebooks))
-         (page (seq-find (lambda (p) (string= (alist-get 'id p) page-id)) pages))
-         (exports nil))
-    (when page
-      (let* ((nb-id (alist-get 'notebookId page))
-             (notebook (when nb-id
-                         (seq-find (lambda (n) (string= (alist-get 'id n) nb-id)) notebooks)))
-             (page-idx (alist-get 'pageIndex page))
-             (page-name (alist-get 'name page))
-             (folder-path (or (alist-get 'folderPath page)
-                              (when notebook (alist-get 'folderPath notebook)))))
-        (if notebook
-            ;; Page in a book: BookTitle/BookTitle-pN.ext
-            (let* ((book-name (notable--sanitize-filename (alist-get 'name notebook)))
-                   (page-num (if page-idx (1+ page-idx) nil))
-                   (base-dir (expand-file-name
-                              (if folder-path
-                                  (concat folder-path "/" book-name)
-                                book-name)
-                              notable-export-directory))
-                   (file-base (if page-num
-                                  (format "%s-p%d" book-name page-num)
-                                (format "%s-p_" book-name))))
-              (dolist (ext '("pdf" "png" "jpg" "xopp"))
-                (let ((file (expand-file-name (concat file-base "." ext) base-dir)))
-                  (when (file-exists-p file)
-                    (push (cons ext file) exports)))))
-          ;; Quick page: look for quickpage-* or named page
-          (let* ((base-dir (if folder-path
-                               (expand-file-name folder-path notable-export-directory)
-                             notable-export-directory)))
-            ;; Try named page first
-            (when page-name
-              (let ((file-base (notable--sanitize-filename page-name)))
-                (dolist (ext '("pdf" "png" "jpg" "xopp"))
-                  (let ((file (expand-file-name (concat file-base "." ext) base-dir)))
-                    (when (file-exists-p file)
-                      (push (cons ext file) exports))))))
-            ;; Also search for quickpage files if no name or no exports found
-            (when (and (null exports) (file-directory-p base-dir))
-              (dolist (file (directory-files base-dir t "^quickpage-.*\\.\\(pdf\\|png\\|jpg\\|xopp\\)$"))
-                (let ((ext (file-name-extension file)))
-                  (push (cons ext file) exports))))))))
-    (nreverse exports)))
-
-(defun notable--find-book-exports (book-id)
-  "Find all exported files for BOOK-ID.
-Returns alist of (format . filepath) pairs."
-  (let* ((notebooks (notable--get-notebooks))
-         (notebook (seq-find (lambda (n) (string= (alist-get 'id n) book-id)) notebooks))
-         (exports nil))
-    (when notebook
-      (let* ((book-name (notable--sanitize-filename (alist-get 'name notebook)))
-             (folder-path (alist-get 'folderPath notebook))
-             (base-dir (if folder-path
-                           (expand-file-name folder-path notable-export-directory)
-                         notable-export-directory)))
-        ;; Book exports: BookTitle.pdf, BookTitle.xopp (in folder path)
-        (dolist (ext '("pdf" "xopp"))
-          (let ((file (expand-file-name (concat book-name "." ext) base-dir)))
-            (when (file-exists-p file)
-              (push (cons ext file) exports))))
-        ;; Image exports are in BookTitle/ subfolder
-        (let ((img-dir (expand-file-name book-name base-dir)))
-          (when (file-directory-p img-dir)
-            (dolist (file (directory-files img-dir t (concat "^" (regexp-quote book-name) "-p[0-9]+\\.\\(png\\|jpg\\)$")))
-              (let ((ext (file-name-extension file)))
-                (unless (assoc ext exports)
-                  (push (cons (concat ext " (multi)") img-dir) exports))))))))
-    (nreverse exports)))
-
-(defun notable--open-file (file)
-  "Open FILE with appropriate method for current platform.
-XOPPs use external apps. PDFs use external on Android, pdf-tools on Mac/desktop.
-Images open in Emacs."
-  (let ((ext (downcase (or (file-name-extension file) ""))))
-    (cond
-     ;; XOPP always external
-     ((string= ext "xopp")
-      (cond
-       (IS-ANDROID (start-process "xdg-open" nil "xdg-open" file))
-       ((eq system-type 'darwin) (start-process "open" nil "open" file))
-       (t (start-process "xdg-open" nil "xdg-open" file))))
-     ;; PDF: external on Android, Emacs (pdf-tools) elsewhere
-     ((string= ext "pdf")
-      (if IS-ANDROID
-          (start-process "xdg-open" nil "xdg-open" file)
-        (find-file file)))
-     ;; Images and everything else in Emacs
-     (t (find-file file)))))
-
-(defun notable--get-pages-with-exports ()
-  "Get list of pages that have exports available.
-Returns list of (display-name . (page-id . exports)) pairs."
-  (let* ((pages (notable--get-pages))
-         (notebooks (notable--get-notebooks))
-         (nb-map (mapcar (lambda (n) (cons (alist-get 'id n) (alist-get 'name n))) notebooks))
-         (results nil))
+(defun notable--insert (pages)
+  "Links to PAGES at point.
+One page without excerpts goes inline; else a line each."
+  (let ((twins (and notable-excerpts (notable--twins)))
+        (inline (and (null (cdr pages)) (not notable-excerpts))))
     (dolist (p pages)
-      (let* ((id (alist-get 'id p))
-             (exports (notable--find-page-exports id)))
-        (when exports
-          (let* ((name (alist-get 'name p))
-                 (nb-id (alist-get 'notebookId p))
-                 (nb-name (cdr (assoc nb-id nb-map)))
-                 (folder-path (alist-get 'folderPath p))
-                 (idx (alist-get 'pageIndex p))
-                 (formats (mapconcat #'car exports ","))
-                 (display (format "%s [%s]"
-                                  (cond
-                                   ((and nb-name idx)
-                                    (format "%s/p%d%s" nb-name (1+ idx)
-                                            (if name (format " (%s)" name) "")))
-                                   (name (if folder-path
-                                             (format "%s/%s" folder-path name)
-                                           name))
-                                   (t (format "[%s]" (substring id 0 8))))
-                                  formats)))
-            (push (cons display (cons id exports)) results)))))
-    (nreverse results)))
+      (unless (or inline (bolp)) (insert "\n"))
+      (insert (format "[[notable://page/%s][%s]]" (plist-get p :id) (notable--label p)))
+      (unless inline (insert "\n"))
+      (when notable-excerpts
+        (if-let* ((twin (gethash (plist-get p :id) twins)))
+            (insert (notable--excerpt twin))
+          (notable--read-later p (copy-marker (point))))))))
 
-(defun notable-view-page-export ()
-  "View an exported file for a page.
-Only shows pages that have exports available."
+(defun notable--candidates ()
+  "Choices for `notable-insert-link': (LABEL . PAGES-OR-NOTEBOOK)."
+  (let* ((pages (notable--pages))
+         (twins (notable--twins))
+         (stamp (lambda (ms) (format-time-string "%b %d %H:%M" (/ ms 1000.0))))
+         (items
+          (append
+           (mapcar (lambda (p)
+                     (let ((twin (gethash (plist-get p :id) twins)))
+                       (list (plist-get p :last)
+                             (format "%s  %s%s" (funcall stamp (plist-get p :last)) (notable--label p)
+                                     (if twin (format "  · %s" (plist-get twin :title)) ""))
+                             (list p))))
+                   pages)
+           (mapcar (lambda (run)
+                     (let ((last (apply #'max (mapcar (lambda (p) (plist-get p :last)) run))))
+                       (let ((ns (delq nil (mapcar (lambda (p) (plist-get p :n)) run))))
+                         (list last
+                               (format "%s  %s, pp. %s–%s: %d pages written together from %s"
+                                       (funcall stamp last) (plist-get (car run) :title)
+                                       (if ns (apply #'min ns) "?") (if ns (apply #'max ns) "?") (length run)
+                                       (format-time-string "%H:%M" (/ (plist-get (car run) :first) 1000.0)))
+                               run))))
+                   (notable--sittings pages))))
+         (books (seq-uniq (delq nil (mapcar (lambda (p) (and (plist-get p :book)
+                                                             (cons (plist-get p :book) (plist-get p :title))))
+                                            pages)))))
+    (append (mapcar #'cdr (sort items (lambda (a b) (> (car a) (car b)))))
+            (mapcar (lambda (b) (list (format "Notebook  %s" (cdr b)) b)) books))))
+
+;;;###autoload
+(defun notable-insert-link ()
+  "Link a Notable page, a sitting's pages or a notebook here, newest first."
   (interactive)
-  (let ((pages-with-exports (notable--get-pages-with-exports)))
-    (if (null pages-with-exports)
-        (message "No pages with exports found")
-      (let* ((selection (completing-read "View page export: " pages-with-exports nil t))
-             (data (cdr (assoc selection pages-with-exports)))
-             (exports (cdr data)))
-        (when exports
-          (let* ((choices (mapcar (lambda (e) (cons (car e) (cdr e))) exports))
-                 (file (if (= (length choices) 1)
-                           (cdar choices)
-                         (let ((fmt (completing-read "Format: " choices nil t)))
-                           (cdr (assoc fmt choices))))))
-            (when file
-              (if (file-directory-p file)
-                  (dired file)
-                (notable--open-file file)))))))))
+  (let* ((choices (notable--candidates))
+         (pick (completing-read
+                "Link to Notable: "
+                (lambda (s pred action)
+                  (if (eq action 'metadata)
+                      '(metadata (display-sort-function . identity))
+                    (complete-with-action action choices s pred)))
+                nil t))
+         (what (cadr (assoc pick choices))))
+    (cond ((and (consp what) (stringp (car what)))       ; a notebook
+           (insert (format "[[notable://book/%s][%s]]" (car what) (cdr what))))
+          (what (notable--insert (notable--in-order what))))))
 
-(defun notable--get-books-with-exports ()
-  "Get list of books that have exports available.
-Returns list of (display-name . (book-id . exports)) pairs."
-  (let* ((notebooks (notable--get-notebooks))
-         (results nil))
-    (dolist (n notebooks)
-      (let* ((id (alist-get 'id n))
-             (exports (notable--find-book-exports id)))
-        (when exports
-          (let* ((name (alist-get 'name n))
-                 (folder-path (alist-get 'folderPath n))
-                 (formats (mapconcat #'car exports ","))
-                 (display (format "%s [%s]"
-                                  (if folder-path
-                                      (format "%s/%s" folder-path name)
-                                    name)
-                                  formats)))
-            (push (cons display (cons id exports)) results)))))
-    (nreverse results)))
+;;;; Excerpts that come once a page is read (Mac)
 
-(defun notable-view-book-export ()
-  "View an exported file for a book.
-Only shows books that have exports available."
+(defun notable--read-later (page marker)
+  (push (list page marker) notable--awaiting)
+  (notable--read-next))
+
+(defun notable--read-next ()
+  (unless (process-live-p notable--reading)
+    (when-let* ((page (car (car (last notable--awaiting)))))
+      (let ((book (or (plist-get page :title) "Quick pages")))
+        (setq notable--reading
+              (make-process :name "notable-twins" :buffer " *notable-twins*"
+                            :command (list notable-twins-script "--only" book "--no-books")
+                            :sentinel #'notable--read-done))
+        (process-put notable--reading 'book book)
+        (process-put notable--reading 'pages (mapcar (lambda (w) (plist-get (car w) :id)) notable--awaiting))
+        (message "Reading the new pages of %s, about 50 s each; their text follows the links" book)))))
+
+(defun notable--read-done (proc _event)
+  (unless (process-live-p proc)
+    (let ((twins (notable--twins))
+          (book (process-get proc 'book))
+          (asked (process-get proc 'pages))
+          (missed 0))
+      (setq notable--awaiting
+            (cl-remove-if
+             (lambda (w)
+               (pcase-let ((`(,page ,marker) w))
+                 (let ((twin (gethash (plist-get page :id) twins)))
+                   (cond (twin
+                          (when (buffer-live-p (marker-buffer marker))
+                            (with-current-buffer (marker-buffer marker)
+                              (save-excursion (goto-char marker) (insert (notable--excerpt twin)))))
+                          t)
+                         ((and (member (plist-get page :id) asked)
+                               (equal (or (plist-get page :title) "Quick pages") book))
+                          (cl-incf missed) t)))))
+             notable--awaiting))
+      (when (> missed 0)
+        (message "notable: %d page(s) of %s could not be read now; see buffer \" *notable-twins*\"" missed book))
+      (notable--read-next))))
+
+;;;; Writing by hand from Emacs (BOOX)
+
+(defvar notable--writing nil "Plist :marker :since :away while Notable is open from `notable-handwrite'.")
+
+(defun notable--open (&optional url)
+  "Bring Notable up, at URL (a notable:// link) if given."
+  (if url
+      (android-browse-url url)
+    (call-process "am" nil 0 nil "start" "-a" "android.intent.action.MAIN"
+                  "-c" "android.intent.category.LAUNCHER" "-n" (concat notable--package "/.MainActivity"))))
+
+;;;###autoload
+(defun notable-handwrite ()
+  "On the BOOX, write in Notable; the pages you wrote get linked here.
+They are linked once you are back in Emacs.
+Elsewhere, link pages already written (`notable-insert-link')."
   (interactive)
-  (let ((books-with-exports (notable--get-books-with-exports)))
-    (if (null books-with-exports)
-        (message "No books with exports found")
-      (let* ((selection (completing-read "View book export: " books-with-exports nil t))
-             (data (cdr (assoc selection books-with-exports)))
-             (exports (cdr data)))
-        (when exports
-          (let* ((choices (mapcar (lambda (e) (cons (car e) (cdr e))) exports))
-                 (file (if (= (length choices) 1)
-                           (cdar choices)
-                         (let ((fmt (completing-read "Format: " choices nil t)))
-                           (cdr (assoc fmt choices))))))
-            (when file
-              (if (file-directory-p file)
-                  (dired file)
-                (notable--open-file file)))))))))
+  (if (not IS-ONYX)
+      (call-interactively #'notable-insert-link)
+    (setq notable--writing (list :marker (point-marker) :since (- (notable--now-ms) 2000)))
+    (add-function :after after-focus-change-function #'notable--focus-changed)
+    (notable--open)))
 
-;;;; Selection Helpers
+(defun notable--focus-changed ()
+  (when notable--writing
+    (if (not (frame-focus-state))
+        (setq notable--writing (plist-put notable--writing :away t))
+      (when (plist-get notable--writing :away)
+        (let ((w notable--writing))
+          (setq notable--writing nil)
+          (remove-function after-focus-change-function #'notable--focus-changed)
+          (run-at-time 1 nil #'notable--link-written w))))))
 
-(defun notable--select-folder (prompt &optional allow-empty)
-  "Select a folder with PROMPT. If ALLOW-EMPTY, allow empty selection."
-  (let* ((folders (notable--get-folders))
-         (choices (mapcar (lambda (f)
-                            (cons (alist-get 'path f) (alist-get 'name f)))
-                          folders))
-         (selection (completing-read prompt choices nil (not allow-empty))))
-    (if (string-empty-p selection)
-        nil
-      selection)))
+(defun notable--link-written (w &optional again)
+  "Link the pages written since W was started, where it was started."
+  (let* ((since (plist-get w :since))
+         (marker (plist-get w :marker))
+         (pages (seq-filter (lambda (p) (>= (plist-get p :last) since)) (notable--pages))))
+    (cond ((not (buffer-live-p (marker-buffer marker))))
+          (pages
+           (with-current-buffer (marker-buffer marker)
+             (goto-char marker)
+             (notable--insert (notable--in-order pages)))
+           (message "Linked %d page(s) from Notable" (length pages)))
+          ((not again) (run-at-time 3 nil #'notable--link-written w t))   ; Notable may still be saving
+          (t (message "Nothing new written in Notable")))))
 
-(defun notable--select-notebook (prompt)
-  "Select a notebook with PROMPT."
-  (let* ((notebooks (notable--get-notebooks))
-         (choices (mapcar (lambda (n)
-                            (let ((path (alist-get 'folderPath n))
-                                  (name (alist-get 'name n))
-                                  (id (alist-get 'id n)))
-                              (cons (if path (format "%s/%s" path name) name) id)))
-                          notebooks))
-         (selection (completing-read prompt choices nil t)))
-    (cdr (assoc selection choices))))
+;;;; Following links
 
-(defun notable--select-page (prompt)
-  "Select a page with PROMPT."
-  (let* ((pages (notable--get-pages))
-         (notebooks (notable--get-notebooks))
-         (nb-map (mapcar (lambda (n) (cons (alist-get 'id n) (alist-get 'name n))) notebooks))
-         (choices (mapcar (lambda (p)
-                            (let* ((id (alist-get 'id p))
-                                   (name (alist-get 'name p))
-                                   (nb-id (alist-get 'notebookId p))
-                                   (nb-name (cdr (assoc nb-id nb-map)))
-                                   (folder-path (alist-get 'folderPath p))
-                                   (idx (alist-get 'pageIndex p))
-                                   (display (cond
-                                             ((and nb-name idx)
-                                              (format "%s/p%d%s" nb-name (1+ idx)
-                                                      (if name (format " (%s)" name) "")))
-                                             (name (if folder-path
-                                                       (format "%s/%s" folder-path name)
-                                                     name))
-                                             (t (format "[%s]" (substring id 0 8))))))
-                              (cons display id)))
-                          pages))
-         (selection (completing-read prompt choices nil t)))
-    (cdr (assoc selection choices))))
+(defun notable--follow (path _arg)
+  "Open notable:PATH: in Notable on the BOOX, elsewhere at its heading in org."
+  (unless (string-match (concat "\\`/*\\(page\\|book\\)[-/]\\(" notable--uuid "\\)") path)
+    (user-error "Not a Notable link: notable:%s" path))
+  (let ((kind (match-string 1 path)) (id (match-string 2 path)))
+    (if IS-ONYX
+        (notable--open (format "notable://%s/%s" kind id))
+      (let ((twin (gethash id (notable--twins))))
+        (unless twin
+          (user-error "That %s hasn't been read into your notes yet" kind))
+        (find-file (plist-get twin :file))
+        (goto-char (plist-get twin :pos))
+        (when (derived-mode-p 'org-mode)
+          (if (fboundp 'org-fold-show-context) (org-fold-show-context) (org-show-context)))))))
 
-;;;; Transient Interface
-
-;; Transient predicates for conditional display
-(defun notable--on-android-p () IS-ANDROID)
-(defun notable--on-boox-p () IS-ONYX)
-
-;;;###autoload (autoload 'notable "notable" nil t)
-(transient-define-prefix notable ()
-  "Notable notebook management.
-
-Features available based on device:
-- Boox: Create, Open, Export, View, Links, Sync
-- Android: Open, Export, View, Links, Sync
-- Desktop: View, Links"
-  [:if notable--on-android-p
-   :description "Navigation"
-   ("o p" "Open page" notable-open-page)
-   ("o b" "Open book" notable-open-book)]
-  [:if notable--on-boox-p
-   :description "Create (Boox only)"
-   ("c f" "New folder" notable-create-folder)
-   ("c b" "New book" notable-create-book)
-   ("c p" "New quick page" notable-create-page)
-   ("c P" "New page in book" notable-create-page-in-book)]
-  [:if notable--on-android-p
-   :description "Export"
-   ("e p" "Export page" notable-export-page)
-   ("e b" "Export book" notable-export-book)]
-  ["View Exports (all devices)"
-   ("v p" "View page export" notable-view-page-export)
-   ("v b" "View book export" notable-view-book-export)]
-  ["Links (all devices)"
-   ("l p" "Insert page link" notable-insert-page-link)
-   ("l b" "Insert book link" notable-insert-book-link)]
-  [:if notable--on-android-p
-   :description "Utility"
-   ("r" "Refresh index" notable-sync-index)]
-  [("q" "Quit" transient-quit-one)])
-
-;; Register notable:// as an org-mode link type
-(with-eval-after-load 'org
-  (org-link-set-parameters "notable"
-    :follow (lambda (path)
-              (if IS-ANDROID
-                  (notable--invoke-link (concat "notable:" path))
-                (message "Notable links only work on Android: notable:%s" path)))))
+(org-link-set-parameters "notable" :follow #'notable--follow)
 
 (provide 'notable)
 ;;; notable.el ends here
