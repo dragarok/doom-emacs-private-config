@@ -28,8 +28,11 @@ final class Emacs {
             Process p = new ProcessBuilder(client, "-s", socket, "--eval", form)
                     .redirectErrorStream(true).start();
             if (!p.waitFor(10, TimeUnit.SECONDS)) { p.destroy(); return null; }
-            String out = new String(p.getInputStream().readAllBytes(),
-                                    java.nio.charset.StandardCharsets.UTF_8);
+            // Not readAllBytes(): Android 11 (the BOOX) doesn't have it.
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            for (int n; (n = p.getInputStream().read(chunk)) > 0; ) buf.write(chunk, 0, n);
+            String out = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
             return p.exitValue() == 0 ? out.trim() : null;
         } catch (Exception e) {
             Log.w("EmacsHome", "eval " + form, e);

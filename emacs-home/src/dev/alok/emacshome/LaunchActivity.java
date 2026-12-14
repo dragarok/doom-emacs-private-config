@@ -37,8 +37,10 @@ public class LaunchActivity extends Activity {
         } else if (uri != null && "launch".equals(uri.getHost()) && seg.size() == 2) {
             Intent launchable = new Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(seg.get(0));
-            for (ResolveInfo ri : getPackageManager().queryIntentActivities(launchable, 0)) {
+            for (ResolveInfo ri : getPackageManager().queryIntentActivities(
+                    launchable, android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS)) {
                 if (ri.activityInfo.name.equals(seg.get(1))) {
+                    if (!ri.activityInfo.applicationInfo.enabled) unfreeze(seg.get(0));
                     startActivity(launchable.setClassName(seg.get(0), seg.get(1))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                                       | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
@@ -47,5 +49,17 @@ public class LaunchActivity extends Activity {
             }
         }
         finish();
+    }
+
+    /** Frozen (disabled) by the BOOX's freeze: enable it as root, as its own
+     *  launcher does when you tap a frozen app. */
+    private static void unfreeze(String pkg) {
+        if (!pkg.matches("[A-Za-z0-9_.]+")) return;
+        try {
+            Process p = new ProcessBuilder("su", "-c", "pm enable " + pkg).redirectErrorStream(true).start();
+            if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) p.destroy();
+        } catch (Exception e) {
+            android.util.Log.w("EmacsHome", "unfreeze " + pkg, e);
+        }
     }
 }

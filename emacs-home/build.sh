@@ -31,9 +31,12 @@ if [ "$1" = install ]; then
   adb shell appops set dev.alok.emacshome GET_USAGE_STATS allow
   adb shell pm grant dev.alok.emacshome android.permission.POST_NOTIFICATIONS || true
   # The island hears you itself (Hear.java); the voice input method for the
-  # keyboard's microphone key (VoiceIme).
-  adb shell pm grant dev.alok.emacshome android.permission.RECORD_AUDIO || true
-  adb shell ime enable dev.alok.emacshome/.VoiceIme || true
+  # keyboard's microphone key (VoiceIme).  Not on the BOOX: no island there,
+  # its clock is a line in the status bar (StatusStrip).
+  if [ "$(adb shell getprop ro.product.manufacturer | tr -d '\r')" != ONYX ]; then
+    adb shell pm grant dev.alok.emacshome android.permission.RECORD_AUDIO || true
+    adb shell ime enable dev.alok.emacshome/.VoiceIme || true
+  fi
   # Host other apps' widgets (Widgets.java) without asking each time.
   adb shell appwidget grantbind --package dev.alok.emacshome --user 0 || true
   # The clock's island above the status bar (IslandAccess), added to the

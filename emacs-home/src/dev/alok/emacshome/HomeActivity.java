@@ -17,7 +17,8 @@ public class HomeActivity extends Activity {
         startForegroundService(new Intent(this, FloatService.class).putExtra("action", "unlock"));
         final Context app = getApplicationContext();
         new Thread(() -> {
-            Emacs.eval(app, "(emacs-home-on-home)");
+            // Emacs just started by this press may not have its config yet.
+            Emacs.eval(app, "(when (fboundp 'emacs-home-on-home) (emacs-home-on-home))");
             Catalog.write(app);
             Widgets.writeProviders(app);
             Shortcuts.write(app);

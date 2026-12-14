@@ -29,7 +29,8 @@
   "How much of its cell an icon takes; the rest is the gap between them.")
 
 (defun emacs-home--apps ()
-  "Installed apps as (LABEL PACKAGE ACTIVITY), from the app's catalog."
+  "Installed apps as (LABEL PACKAGE ACTIVITY FROZEN), from the app's catalog.
+FROZEN is \"frozen\" for an app the BOOX froze (disabled), else empty."
   (let ((file (expand-file-name "apps.tsv" emacs-home-dir)))
     (when (file-exists-p file)
       (with-temp-buffer
@@ -243,7 +244,9 @@ APPS, if given, is what to choose from instead of the installed apps."
                     (mapcar (lambda (c)
                               (let ((app (gethash c table)))
                                 (list c (concat (emacs-home--icon app height) " ")
-                                      (if mark (funcall mark app) ""))))
+                                      (concat (if mark (funcall mark app) "")
+                                              ;; Frozen by the BOOX; launching unfreezes it.
+                                              (if (equal (nth 3 app) "frozen") "  ❄" "")))))
                             cands))))
           (complete-with-action action (hash-table-keys table) str pred)))
       nil t)
@@ -551,7 +554,8 @@ crossed out otherwise.")
                         'action (lambda (_) (usage-log-call "dashboard" #'day-log-today))
                         'follow-link t
                         'face 'android-homepage-title)
-    (when (eq system-type 'android)
+    ;; The phone's Bypass Charging tile; the BOOX has none.
+    (when (and (eq system-type 'android) (not (bound-and-true-p IS-ONYX)))
       (insert "    ")
       (emacs-home--bypass-insert)
       ;; Read afresh on every draw (every Home press while it shows); the

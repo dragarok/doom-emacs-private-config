@@ -20,6 +20,7 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.FileObserver;
 import android.os.Handler;
 import android.os.IBinder;
@@ -116,13 +117,19 @@ public class FloatService extends Service {
     // Locked: shrunk to a dot that touches pass through (games), until
     // Emacs is back in front -- Home, or the foreground log seeing it.
     private volatile boolean locked;
-    private boolean clocked;
-    private long start;          // epoch seconds, when clocked
-    private String task = "";    // clocked task, or the last one when idle
+    boolean clocked;             // these three are read by StatusStrip too
+    long start;          // epoch seconds, when clocked
+    String task = "";    // clocked task, or the last one when idle
     private String question;     // Emacs's "did you mean", while open
 
     private long usageSince = System.currentTimeMillis();
     private String lastForeground;
+
+    /** The BOOX: no camera to wrap and an e-ink screen that ghosts every
+     *  animation, so no island; the rest (logs, alarms, unlock) still runs. */
+    static final boolean EINK = "ONYX".equals(Build.MANUFACTURER);
+    /** The BOOX's clock instead: a line in the status bar (EINK only). */
+    private StatusStrip strip;
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -133,7 +140,8 @@ public class FloatService extends Service {
                 new NotificationChannel(CHANNEL, "Clock", NotificationManager.IMPORTANCE_LOW));
         readClock();
         startForeground(1, notification());
-        if (Settings.canDrawOverlays(this)) addOverlay();
+        if (EINK) { strip = new StatusStrip(this, main); strip.attach(); }
+        else if (Settings.canDrawOverlays(this)) addOverlay();
         observer = new FileObserver(Catalog.DIR.getPath(),
                                     FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
             @Override public void onEvent(int event, String path) {
@@ -173,6 +181,7 @@ public class FloatService extends Service {
         try { unregisterReceiver(unlocked); } catch (Exception e) { /* not registered */ }
         if (widgets != null) widgets.stop();
         if (island != null) wm.removeView(island);
+        if (strip != null) strip.detach();
         super.onDestroy();
     }
 
@@ -180,6 +189,7 @@ public class FloatService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             updateIsland();
+            if (strip != null) strip.update();
             bg.execute(FloatService.this::logForeground);
             main.postDelayed(this, locked ? 10_000 : 30_000);
         }
@@ -209,7 +219,7 @@ public class FloatService extends Service {
         Emacs.eval(this, "(morning-ritual-run)");
     }
 
-    private void act(String action) {
+    void act(String action) {
         if (action.equals("voice-keyboard")) { listen("keyboard"); return; }
         if (action.equals("voice-yes")) { answer("yes"); return; }
         if (action.equals("voice-no")) { answer("no"); return; }
@@ -222,6 +232,7 @@ public class FloatService extends Service {
             if (emacs != null) startActivity(emacs.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         setOpen(false);
+        if (strip != null) strip.closeCard();
         bg.execute(() -> Emacs.eval(this, "(emacs-home-clock-action '" + action + ")"));
     }
 
@@ -242,10 +253,11 @@ public class FloatService extends Service {
     private void refresh() {
         readClock();
         updateIsland();
+        if (strip != null) strip.update();
         getSystemService(NotificationManager.class).notify(1, notification());
     }
 
-    private String elapsed() {
+    String elapsed() {
         long m = Math.max(0, System.currentTimeMillis() / 1000 - start) / 60;
         return m < 60 ? m + "m" : String.format(Locale.US, "%dh%02d", m / 60, m % 60);
     }
@@ -292,15 +304,17 @@ public class FloatService extends Service {
 
     // The collapsed island is black in either theme -- the camera hole is
     // part of it.  The grown card takes the system theme's Material You colours.
-    private int surface() { return getColor(dark() ? android.R.color.system_neutral1_900
-                                                   : android.R.color.system_neutral1_10); }
-    private int onSurface() { return getColor(dark() ? android.R.color.system_neutral1_50
-                                                     : android.R.color.system_neutral1_900); }
-    private int muted() { return getColor(dark() ? android.R.color.system_neutral2_300
-                                                 : android.R.color.system_neutral2_600); }
-    private int accent() { return getColor(dark() ? android.R.color.system_accent1_200
-                                                  : android.R.color.system_accent1_600); }
-    private int pillAccent() { return getColor(android.R.color.system_accent1_200); }
+    // Before Android 12 (the BOOX's 11) there are none: greys instead.
+    private int you(int id, int grey) { return Build.VERSION.SDK_INT >= 31 ? getColor(id) : grey; }
+    private int surface() { return dark() ? you(android.R.color.system_neutral1_900, 0xFF1B1B1B)
+                                          : you(android.R.color.system_neutral1_10, 0xFFFBFBFB); }
+    private int onSurface() { return dark() ? you(android.R.color.system_neutral1_50, 0xFFF0F0F0)
+                                            : you(android.R.color.system_neutral1_900, 0xFF1B1B1B); }
+    private int muted() { return dark() ? you(android.R.color.system_neutral2_300, 0xFFB0B0B0)
+                                        : you(android.R.color.system_neutral2_600, 0xFF5E5E5E); }
+    private int accent() { return dark() ? you(android.R.color.system_accent1_200, 0xFFFFFFFF)
+                                         : you(android.R.color.system_accent1_600, 0xFF000000); }
+    private int pillAccent() { return you(android.R.color.system_accent1_200, 0xFFFFFFFF); }
 
     @Override
     public void onConfigurationChanged(Configuration c) {
@@ -325,6 +339,7 @@ public class FloatService extends Service {
     /** Take the island down and put it back up, in whichever window we may. */
     private void reattach() {
         if (island == null) {
+            if (EINK) { if (strip != null) strip.attach(); return; }
             if (Settings.canDrawOverlays(this) || IslandAccess.instance != null) addOverlay();
             return;
         }
