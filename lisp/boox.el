@@ -16,9 +16,16 @@
 (defconst boox--bridge-service
   "local.boox.bridge/org.koreader.backgroundonyxsynckoreader.service.SyncService")
 
+(defvar android-use-exec-loader)        ; special, so `let' reaches the C side
+
 (defun boox--root (command)
-  "Run shell COMMAND as root, without waiting."
-  (call-process "su" nil 0 nil "-c" command))
+  "Run shell COMMAND as root, without waiting.
+Magisk's own su: Termux's su on the PATH, or Emacs's exec loader, get
+\"Access denied\" or a broken pipe."
+  (let ((android-use-exec-loader nil))
+    ;; The system's PATH: Emacs's puts Termux's own `am' (no services) first.
+    (call-process "/system/bin/su" nil 0 nil "-c"
+                  (concat "export PATH=/system/bin:/system/xbin:/product/bin; " command))))
 
 ;;;###autoload
 (defun boox-sync-now ()
