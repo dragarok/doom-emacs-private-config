@@ -209,7 +209,11 @@ its NOTER_DOCUMENT, and ask why this paper.  Returns the file."
           (insert ":PROPERTIES:\n"
                   (format ":ID:       %s\n" (org-id-new))
                   (format ":ROAM_REFS: @%s\n" key)
-                  (if pdf (format ":NOTER_DOCUMENT: %s\n" (file-relative-name pdf (file-name-directory file))) "")
+                  ;; Both real paths: on Android the notes are /storage/emulated/0/...
+                  ;; and the library /sdcard/..., which made ../../../../../sdcard/...
+                  (if pdf (format ":NOTER_DOCUMENT: %s\n" (file-relative-name (file-truename pdf)
+                                                                            (file-truename (file-name-directory file))))
+                    "")
                   (format ":CREATED:  %s\n" (format-time-string "[%Y-%m-%d %a %H:%M]"))
                   ":END:\n"
                   (format "#+TITLE: %s\n#+FILETAGS: :paper:\n" title)

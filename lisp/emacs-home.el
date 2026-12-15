@@ -360,6 +360,19 @@ in -- pick the task it matches, or RET to make it one."
     (minibuffer-with-setup-hook (lambda () (insert text))
       (rts-flow-manual))))
 
+;;; Lock: the screen off and locked, as the power key does
+
+(defun emacs-home-lock-screen ()
+  "Turn the screen off and lock it, as a press of the power key does.
+As root, the system's own `input keyevent SLEEP': Magisk's su on the BOOX,
+KernelSU's (on the PATH) on the phone, both outside Emacs's exec loader."
+  (interactive)
+  (let ((android-use-exec-loader nil))
+    (call-process (if (bound-and-true-p IS-ONYX) "/system/bin/su" "su") nil 0 nil "-c"
+                  ;; The system's PATH: `input' runs app_process, and Emacs's
+                  ;; PATH puts Termux's tools first.
+                  "export PATH=/system/bin:/system/xbin:/product/bin; input keyevent 223")))
+
 ;;; Bypass charging: one tap on the homepage, for games
 
 ;; The Bypass Charging app (com.sakataprjkt.bypasscharging) has a Quick
@@ -568,12 +581,22 @@ crossed out otherwise.")
                         'action (lambda (_) (usage-log-call "dashboard" #'day-log-today))
                         'follow-link t
                         'face 'android-homepage-title)
+    (insert "    ")
+    (insert-text-button "Lock"
+                        'action (lambda (_) (usage-log-call "dashboard" #'emacs-home-lock-screen))
+                        'follow-link t
+                        'face 'android-homepage-title)
     ;; The BOOX: its books (NeoReader's, last read first), and a sync now --
     ;; it syncs only in sessions.
     (when (bound-and-true-p IS-ONYX)
       (insert "    ")
       (insert-text-button "Books"
                           'action (lambda (_) (usage-log-call "dashboard" #'boox-books))
+                          'follow-link t
+                          'face 'android-homepage-title)
+      (insert "    ")
+      (insert-text-button "Papers"
+                          'action (lambda (_) (usage-log-call "dashboard" #'boox-papers))
                           'follow-link t
                           'face 'android-homepage-title)
       (insert "    ")

@@ -414,7 +414,9 @@
       :prefix "n"
       (:prefix ("h" . "handwriting")
        :desc "Write by hand, link it here" "h" #'notable-handwrite
-       :desc "Link a page or notebook"     "l" #'notable-insert-link))
+       :desc "Link a page or notebook"     "l" #'notable-insert-link
+       :desc "Write by hand right here"    "d" #'ink-pad))
+(autoload 'ink-pad "ink" nil t)         ; a pad in the note, kept as an SVG (lisp/ink.el)
 (require 'diary-events)
 (require 'qsv-csv)
 (require 'org-project-helpers)
@@ -447,6 +449,10 @@
   (require 'emacs-home)                  ; Emacs is the launcher (emacs-home/ app)
   (autoload 'boox-sync-now "boox" nil t) ; the BOOX's own background work
   (autoload 'boox-books "boox" nil t)    ; and its books
+  (autoload 'boox-papers "boox" nil t)   ; and its papers
+  (autoload 'boox-keep-termux "boox")
+  (when IS-ONYX                          ; files and links open through Termux
+    (run-with-idle-timer 10 nil #'boox-keep-termux))
   (require 'android-doom-root)           ; M-x doom-root: `doom sync' via su
 
   ;; Smaller font in the terminal buffers ONLY — more columns for the remote
@@ -2605,6 +2611,20 @@ appropriate.  In tables, insert a new row or end the table."
 
 (use-package! hackernews
   :defer t)
+
+(defun my/hackernews-open-line ()
+  "Open this line's story, wherever point is on it.
+evil-collection's RET opened the story in Emacs off a link (on the score,
+the margin) and failed there with \"hash-table-p, nil\"."
+  (interactive)
+  (let ((b (or (button-at (point)) (next-button (line-beginning-position)))))
+    (unless (and b (<= (button-start b) (line-end-position)))
+      (user-error "No story on this line"))
+    (push-button (button-start b))))
+
+;; evil-collection binds its RET when hackernews loads, after anything
+;; bound at the same moment, so its command is what changes.
+(advice-add 'evil-collection-hackernews-action :override #'my/hackernews-open-line)
 
 (map! :g "s-[" #'winner-undo
       :g "s-]" #'winner-redo)

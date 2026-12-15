@@ -75,6 +75,14 @@ POCO devices use 64x64, ONYX e-readers use 80x80."
           :image (image :type svg :file "~/.doom.d/toolbar-assets/add-circle2-svgrepo-com.svg"
                         :height ,icon-size :width ,icon-size)))
 
+      ;; Write by hand right in the note (ink.el): the BOOX has the pen.
+      (when (bound-and-true-p IS-ONYX)
+        (keymap-set-after (default-value 'tool-bar-map) "<ink-pad>"
+          `(menu-item "Write" ink-pad
+            :help "Write by hand here: a pad at point, kept in the note"
+            :image (image :type svg :file "~/.doom.d/toolbar-assets/ink-pen.svg"
+                          :height ,icon-size :width ,icon-size))))
+
       ;; ===================================================================
       ;; STATE - Single button for context + energy (moved to homepage)
       ;; ===================================================================

@@ -138,6 +138,149 @@ Paste a DOI or an arXiv id.  You get:
 - a note with =ROAM_REFS= set
 Zotero is not needed.
 
+* Handwriting
+
+** Write right in the note (BOOX)
+Tap the pen button on the toolbar (third, after ⚡ and ⊕), or =SPC n h
+d=: a pad opens where your cursor is.  Write in it with the pen;
+what you write stays exactly where you wrote it.  Under the pad:
+- *✓ Done* keeps it: a picture in =~/org/ink/=, cropped to what you
+  wrote, shown in the note at the size you wrote it.
+- *↶ ↷* take back and put back, strokes and erasing alike.
+- *Erase*, the pen's side button held, or the pen's other end: draw
+  across strokes to take them away.  While the Erase button is on it
+  reads ERASING and the pad's edge is solid.
+- *The dots* pick the colour; the ringed one is in use.
+- *✕* drops the pad and what's on it.
+The line shows as the pen moves (Instant ink, in BooxUltimatum), in
+black; it takes its colour when you lift the pen.  A finger draws too,
+so keep your hand off the pad, or take a stray mark back with ↶.
+
+** Your pen pages are in your notes
+Every page you write in Notable on the BOOX gets a heading in
+=~/org/notes/hw_NOTEBOOK.org=: a link that opens it in Notable, its
+picture, and its words as text.  The heading's ID is the page's own,
+so search, links and rereads work on pen pages too.
+
+** Link pages in a note: SPC n h
+- *On the BOOX*: =SPC n h h= opens Notable.  Write, come back to Emacs,
+  and links to the pages you wrote are where your cursor was.
+- *Anywhere*: =SPC n h l= links a page, a sitting (a notebook's pages
+  written one after another, a meeting say) or a whole notebook, newest
+  first.  On the Mac =SPC n h h= does the same.
+- *On the Mac* each page comes with its picture and first lines.  A page
+  not read yet is read then and there, in the background (about 50 s a
+  page), and its lines follow the link.
+- The links are Notable's own (=notable://page/...=, as its "Copy link"
+  makes them): on the BOOX they open the page in Notable, elsewhere its
+  heading in =hw_NOTEBOOK.org=.  That heading says which note linked it.
+
+** Bring new pages in
+The BOOX sends Notable's pages by itself when its screen goes off (see
+below).  Then run =~/.doom.d/handwriting/notable-twins.py= in a terminal.  Only pages
+that changed are read, on the Mac itself, about 50 s each.  Nothing
+goes online.  Stop it whenever you like: what was read is kept, and the
+next run carries on where it stopped.
+
+** Correct a transcript: it stays yours
+Fix the text between =#+begin_transcript= and =#+end_transcript=.
+Once it differs from what was read, it is never replaced, not even by
+a better reader.  If you write more on that page later, its new reading
+comes in a =#+begin_reread= block below yours: take what's new, then
+delete the block.
+
+** Pen notes inside books
+What you write with the pen in a book in NeoReader comes in too, with
+nothing to export: Boox Bridge takes it out when the BOOX's screen goes
+off (or press "Take out pen notes now" in Boox Bridge), into the =note=
+folder Syncthing shares.  After a sync, the same =notable-twins.py=
+run gives each page and colour a heading in =~/org/notes/hw_BOOK.org=:
+the book's page number, the printed text the note marks or sits beside
+(what you boxed, underlined or put a # next to, read off the page), the
+part of the page around the note, and your writing as text.  A mark
+without words is titled by the text it marks.  An EPUB keeps no page to
+show: there the heading is the sentence, with your writing under it when
+it has words.  The colour lines in =~/org/reading.org= apply (=- red
+pen :: question=, =- gray pen :: skip=).  Correcting works as for Notable
+pages.
+
+** Teach it your names: ~/org/handwriting.org
+One name per line: =- Doki=.  Lookalikes count (Dok1, 2erus, 929), and
+a name of several words is found whole, so write players with their
+team: =- AE Snape=.  The next run fixes pages already read too, in
+seconds.  A word you type while correcting a transcript is learnt the
+same way, if it isn't an ordinary word.
+
+* Reading on the BOOX
+
+** Emacs is the BOOX's home screen
+Home opens Emacs, as on the phone, and the BOOX starts into it.  The
+home page has your pins (KOReader, the Library, Notable, EinkBro, Orgro,
+Syncthing, Boox Bridge, BooxUltimatum), Pin / unpin, Day, Lock, Books,
+Papers and Sync.  Apps the BOOX froze are in Apps with a ❄; opening one unfreezes
+it.  The BOOX's own launcher is still there as "ONYX Launcher".
+
+** Your books: Books
+All the books NeoReader knows, last read first, with how far in you
+are.  Tap a title (or RET) to open it in NeoReader where you left it;
+K opens it in KOReader.  =M-x boox-books= anywhere on the BOOX.
+
+** Your papers: Papers
+Every paper in the library (citar's, and loose PDFs beside it): the ones
+you have opened first, last read on top, then the rest, newest first.
+Each row shows how far in you are, the first author, the year, when you
+last read it and how many highlights it has.  One tap each, no "Open
+with":
+- the title :: NeoReader, where you left it (RET)
+- KO :: KOReader (K)
+- note, or + :: the paper's note; + makes it, asking why this paper (n)
+- the count :: its highlights note (h)
+A paper you read from a copy elsewhere (in Download, say) is that copy,
+with its place and highlights, when the file names match.  Back from a
+reader the list catches up by itself a moment later.  The toolbar's
+building takes you back to the home page.  =M-x boox-papers=.
+
+** The clock up top
+The phone's little mark sits in the middle of the status bar: a ring
+when nothing is clocked, two bars when paused, a dot and the minutes
+while clocked.  Tap it for Pause, Done, Cancel or Resume, Flow, Clock in.
+
+** Done on one device, done everywhere
+The morning's Hacker News opens on the first device you unlock that
+day, not again on the other.  The BOOX waits for its sync before it
+decides, so what you did on the phone counts; the evening review
+reminder works the same way.
+
+** Pick up where another device left off
+NeoReader on the BOOX keeps its place in step with KOReader on the phone
+and the X4.  Open a book on the BOOX and, if you read further elsewhere,
+NeoReader reopens it there a second later, on the same sentence (the
+same page in a PDF).  Leave a book on the BOOX and its place is sent.
+EPUBs and PDFs only.  Wi-Fi can stay off: Boox Bridge turns it on for
+the moment it needs it.
+
+** The BOOX syncs itself, then turns Wi-Fi off
+When you leave a book or the screen goes off, and something is new (a
+place, highlights, pen notes, a page in Notable), Boox Bridge turns Wi-Fi on, sends the
+place, opens Syncthing until everything is across (a minute or so, at
+most five), closes it and turns Wi-Fi off.  On unlock it does the same
+if nothing has been in sync for 3 hours.  "Sync now" in Boox Bridge does
+it at once, and so does Sync on the home page; the app shows when
+everything was last in sync.  Wi-Fi you turned on yourself stays on.
+
+** Your highlights are notes
+Every book you highlight in NeoReader has a note in
+=~/org/notes/highlights/hl_BOOK.org=: a heading per chapter, a heading
+per highlight with the quote and the note you typed, tagged with its
+colour.  The tablet writes them and rewrites them when highlights
+change, so keep your own thoughts in your own note and link to it.
+They reach the Mac with the next sync.  Note walks skip them.
+
+** Colours mean what you say: ~/org/reading.org
+=- yellow :: idea= tags yellow highlights =:idea:=; =- black :: skip=
+leaves black ones out; =- blue underline :: word= takes a style too.
+=- formats :: org md json= adds Markdown and JSON copies.
+
 * Tasks and the day
 
 ** Every task gets a date
