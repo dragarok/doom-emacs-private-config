@@ -298,6 +298,7 @@ Empty: everything again; C-g: the search as it was."
          (found (if words (seq-filter (lambda (th) (boox--found-p th words)) boox--items)
                   boox--items))
          (width (- (window-body-width (get-buffer-window nil t)) 1))
+         (counts (boox--counts found))
          col)
     (cl-flet ((room (w)                 ; a new line if W won't fit
                 (when (> (+ col w) width) (insert "\n   ") (setq col 3))
@@ -314,7 +315,7 @@ Empty: everything again; C-g: the search as it was."
           (dolist (row (funcall boox--chips found))
             (let ((chips (delq nil
                                (mapcar (lambda (c)
-                                         (let ((n (seq-count (lambda (th) (boox--in-p th (cdr c))) found))
+                                         (let ((n (if (cdr c) (gethash (cdr c) counts 0) (length found)))
                                                (on (or (equal (cdr c) boox--view)
                                                        (and (eq (car-safe (cdr c)) 'folder)
                                                             (eq (car-safe boox--view) 'folder)
@@ -341,6 +342,22 @@ Empty: everything again; C-g: the search as it was."
   (when-let* ((b (button-at (point))) ((button-get b 'boox-chip)))
     (push-button)
     t))
+
+(defun boox--counts (things)
+  "How many of THINGS each view holds, counted in one pass: a hash table
+from (KIND . VALUE) to the count; a folder counts what's in those inside."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (th things)
+      (dolist (g (plist-get th :groups))
+        (puthash g (1+ (gethash g counts 0)) counts))
+      (when-let* ((f (plist-get th :folder)))
+        (let ((parts (split-string f "/")) (path nil))
+          (when (equal f "") (setq parts '("")))
+          (dolist (p parts)
+            (setq path (if path (concat path "/" p) p))
+            (let ((v (cons 'folder path)))
+              (puthash v (1+ (gethash v counts 0)) counts))))))
+    counts))
 
 (defun boox--chips-a (&rest _)
   (when boox--chips (boox--chip-rows)))
@@ -446,6 +463,18 @@ Empty: everything again; C-g: the search as it was."
            (string-remove-prefix "/" (substring dir (1- (length boox--books-root)))))
           (t (concat "~" (string-remove-prefix "/storage/emulated/0" dir))))))
 
+(defvar boox--collections nil
+  "(TIME . TABLE): NeoReader's collections as last read, and when.")
+
+(defun boox--collections-cached ()
+  "NeoReader's collections, read again only after ten minutes, or when
+you ask with g: they change seldom, and reading them takes a second."
+  (when (or (null boox--collections)
+            (> (- (float-time) (car boox--collections)) 600)
+            (memq this-command '(revert-buffer evil-revert-buffer)))
+    (setq boox--collections (cons (float-time) (boox--collections))))
+  (cdr boox--collections))
+
 (defun boox--collections ()
   "A hash table: a book's file to the names of NeoReader's collections it's
 in (its own, not those of a cloud library)."
@@ -471,7 +500,7 @@ shelf, collections and statuses."
   (require 'reading)
   (let ((records (make-hash-table :test #'equal))
         (noted (make-hash-table :test #'equal))
-        (colls (boox--collections))
+        (colls (boox--collections-cached))
         (seen (make-hash-table :test #'equal))
         books)
     (dolist (r (reading-records))
