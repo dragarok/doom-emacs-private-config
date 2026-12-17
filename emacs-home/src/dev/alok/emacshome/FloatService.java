@@ -236,6 +236,12 @@ public class FloatService extends Service {
             if (BRIDGE_SYNCING.equals(i.getAction())) { syncing = true; return; }
             syncing = false;
             main.removeCallbacks(staleSync);
+            // How it went, for Emacs to say if you asked for it (boox-sync-now).
+            String line = i.getStringExtra("line") == null ? "" : i.getStringExtra("line");
+            String form = "(when (fboundp 'boox-sync-done) (boox-sync-done "
+                    + (i.getBooleanExtra("ok", false) ? "t" : "nil") + " \""
+                    + line.replace("\\", "\\\\").replace("\"", "\\\"") + "\"))";
+            bg.execute(() -> Emacs.eval(FloatService.this, form));
             // Only with someone there to see it: a sync at screen off waits for the unlock.
             if (getSystemService(android.os.PowerManager.class).isInteractive())
                 bg.execute(FloatService.this::fresh);

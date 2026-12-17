@@ -45,10 +45,24 @@ Magisk's own su: Termux's su on the PATH, or Emacs's exec loader, get
 
 ;;;###autoload
 (defun boox-sync-now ()
-  "Sync the BOOX now: Wi-Fi on, places sent, Syncthing until in sync, Wi-Fi off."
+  "Sync the BOOX now, out of sight: Wi-Fi on, places sent, Syncthing run
+in the background until every device has everything, then both off.
+Boox Bridge does it; when it is done, the echo area says how it went."
   (interactive)
+  (setq boox--sync-asked t)
   (boox--root (format "am start-foreground-service -a sync -n %s" boox--bridge-service))
-  (message "Syncing: Wi-Fi on, Syncthing until every device has everything, then off"))
+  (message "Syncing in the background…"))
+
+(defvar boox--sync-asked nil "Non-nil while a sync asked for here runs.")
+
+(defun boox-sync-done (ok line)
+  "Boox Bridge finished a sync session: OK if everything went across,
+LINE what it said.  Emacs Home passes this on; it is shown only for a
+sync asked for with `boox-sync-now' (the others happen unseen)."
+  (when boox--sync-asked
+    (setq boox--sync-asked nil)
+    (message "%s %s" (if ok "Synced:" "Not synced:") line))
+  nil)
 
 ;;;###autoload
 (defun boox-keep-termux ()
