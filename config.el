@@ -409,14 +409,19 @@
 (require 'beancount-helper)
 (require 'kairoam-notes)
 (require 'booxnoter)
+;; notable.el decodes Notable's pen strokes to draw pages in notes; compiled it
+;; is four times faster, and the BOOX draws them.  Compile it there whenever
+;; the source is newer (`require' then loads the .elc).
+(when IS-ONYX
+  (let ((src (expand-file-name "lisp/notable.el" doom-user-dir)))
+    (when (file-newer-than-file-p src (byte-compile-dest-file src))
+      (let ((byte-compile-warnings nil)) (ignore-errors (byte-compile-file src))))))
 (require 'notable)
 (map! :leader
       :prefix "n"
       (:prefix ("h" . "handwriting")
        :desc "Write by hand, link it here" "h" #'notable-handwrite
-       :desc "Link a page or notebook"     "l" #'notable-insert-link
-       :desc "Write by hand right here"    "d" #'ink-pad))
-(autoload 'ink-pad "ink" nil t)         ; a pad in the note, kept as an SVG (lisp/ink.el)
+       :desc "Link a page or notebook"     "l" #'notable-insert-link))
 (require 'diary-events)
 (require 'qsv-csv)
 (require 'org-project-helpers)

@@ -6,8 +6,11 @@
 ;; Emacs reads a private copy of it, never the file Notable or Syncthing writes.
 ;;
 ;; SPC n h h  `notable-handwrite'
-;;   On the BOOX: Notable opens; write, come back to Emacs, and links to the
-;;   pages you wrote go where point was.  Elsewhere: as SPC n h l.
+;;   On the BOOX: Notable opens; write, come back to Emacs, and the pages
+;;   you wrote go where point was, each showing its ink (drawn from
+;;   Notable's strokes; tap it to open the page).  Elsewhere: as SPC n h l.
+;;   Notable does the pen, so writing works as it does there: Emacs never
+;;   sees a pen event.
 ;; SPC n h l  `notable-insert-link'
 ;;   Link a page, a sitting (pages of one notebook written one after another,
 ;;   say in a meeting) or a whole notebook, newest first.  On the Mac each page
@@ -71,21 +74,35 @@
               (and (file-exists-p f) (file-attribute-modification-time (file-attributes f)))))
           '("" "-wal")))
 
+(defvar notable--db nil
+  "(STAMP DIR DB): the private copy of the database now open, and when
+Notable had last written it.")
+
+(defun notable--db-close ()
+  (when notable--db
+    (ignore-errors (sqlite-close (nth 2 notable--db)))
+    (ignore-errors (delete-directory (nth 1 notable--db) t))
+    (setq notable--db nil)))
+
+(add-hook 'kill-emacs-hook #'notable--db-close)
+
 (defun notable--with-copy (fn)
-  "Call FN with a private copy of Notable's database open."
+  "Call FN with a private copy of Notable's database open.
+The copy is kept, and made again only once Notable has written since."
   (unless (and (fboundp 'sqlite-available-p) (sqlite-available-p))
     (user-error "This Emacs has no SQLite"))
   (unless (file-exists-p notable-database)
     (user-error "No Notable database at %s" notable-database))
-  (let ((dir (make-temp-file "notable-" t)))
-    (unwind-protect
-        (let ((copy (expand-file-name "app_database" dir)))
-          (copy-file notable-database copy t)
-          (when (file-exists-p (concat notable-database "-wal"))   ; the latest writes
-            (copy-file (concat notable-database "-wal") (concat copy "-wal") t))
-          (let ((db (sqlite-open copy)))
-            (unwind-protect (funcall fn db) (sqlite-close db))))
-      (delete-directory dir t))))
+  (let ((stamp (notable--stamp)))
+    (unless (equal stamp (car notable--db))
+      (notable--db-close)
+      (let* ((dir (make-temp-file "notable-" t))
+             (copy (expand-file-name "app_database" dir)))
+        (copy-file notable-database copy t)
+        (when (file-exists-p (concat notable-database "-wal"))   ; the latest writes
+          (copy-file (concat notable-database "-wal") (concat copy "-wal") t))
+        (setq notable--db (list stamp dir (sqlite-open copy)))))
+    (funcall fn (nth 2 notable--db))))
 
 (defun notable--pages ()
   "Pages with ink, newest first.  Each a plist: :id, :book (its id), :title
@@ -146,6 +163,204 @@ no more than `notable-sitting-gap' minutes apart."
           (when (cdr run) (push (nreverse run) out)))))
     out))
 
+;;;; A page's ink, drawn in the note
+;;
+;; A link to a page with no description, [[notable://page/ID]], shows the
+;; page's ink in its place: Org's link previews (as for pictures) call
+;; `notable--preview'.  The ink is drawn from Notable's own strokes, as
+;; notable-twins.py draws them, cropped to the writing.  Wherever there is
+;; no database the link stays a link.
+
+(defcustom notable-pictures t
+  "Whether a page linked from the BOOX shows its ink in the note."
+  :type 'boolean)
+
+(defconst notable--margin 30 "White kept around the writing, in page pixels.")
+
+(defun notable--int (s i)
+  "The little-endian 32-bit integer at I in the unibyte string S."
+  (logior (aref s i) (ash (aref s (+ i 1)) 8) (ash (aref s (+ i 2)) 16) (ash (aref s (+ i 3)) 24)))
+
+(defun notable--lz4 (src i size)
+  "The SIZE bytes of the raw LZ4 block in SRC from I."
+  (let ((out (make-string size 0)) (o 0) (n (length src)))
+    (while (< i n)
+      (let* ((token (aref src i)) (lit (ash token -4)) b)
+        (setq i (1+ i))
+        (when (= lit 15)
+          (while (progn (setq b (aref src i) i (1+ i) lit (+ lit b)) (= b 255))))
+        (dotimes (k lit) (aset out (+ o k) (aref src (+ i k))))
+        (setq o (+ o lit) i (+ i lit))
+        (when (< i n)
+          (let ((from (- o (logior (aref src i) (ash (aref src (1+ i)) 8))))
+                (len (logand token 15)))
+            (setq i (+ i 2))
+            (when (= len 15)
+              (while (progn (setq b (aref src i) i (1+ i) len (+ len b)) (= b 255))))
+            (setq len (+ len 4))
+            (dotimes (k len) (aset out (+ o k) (aref out (+ from k))))   ; may overlap itself
+            (setq o (+ o len))))))
+    (unless (= o size) (error "LZ4: %d bytes, expected %d" o size))
+    out))
+
+(defun notable--polyline (s from to)
+  "The numbers S holds between FROM and TO, as Notable's EncodePolyline.kt
+writes them (Google's polyline encoding, two decimals)."
+  (let ((cur 0) (acc 0) (shift 0) out)
+    (while (< from to)
+      (let ((v (- (aref s from) 63)))
+        (setq acc (logior acc (ash (logand v 31) shift)) shift (+ shift 5) from (1+ from))
+        (when (zerop (logand v 32))
+          (setq cur (+ cur (if (zerop (logand acc 1)) (ash acc -1) (lognot (ash acc -1)))))
+          (push (/ cur 100.0) out)
+          (setq acc 0 shift 0))))
+    (nreverse out)))
+
+(defun notable--points (blob)
+  "The points of one stroke, ((X . Y) ...), from its BLOB.
+Format: Notable's StrokePointConverter.kt, versions 1 and 2 (2 only
+stores pressure differently, which isn't drawn)."
+  (unless (and (> (length blob) 9) (= (aref blob 0) ?S) (= (aref blob 1) ?B) (<= (aref blob 2) 2))
+    (error "Not a stroke Emacs can read"))
+  (let* ((body (pcase (aref blob 8)
+                 (0 (substring blob 9))
+                 (1 (notable--lz4 blob 13 (notable--int blob 9)))
+                 (c (error "Unknown compression %d" c))))
+         (nx (notable--int body 0))
+         (ny (notable--int body (+ 4 nx))))
+    (cl-mapcar #'cons
+               (notable--polyline body 4 (+ 4 nx))
+               (notable--polyline body (+ 8 nx) (+ 8 nx ny)))))
+
+(defun notable--colour (argb)
+  (format "#%06x" (logand argb #xffffff)))
+
+(defun notable--draw (strokes)
+  "STROKES, each (PEN SIZE COLOUR POINTS), cropped to them: (BOX . BODY),
+BOX the page area drawn (X Y W H) and BODY the SVG inside <svg>."
+  (let ((x0 most-positive-fixnum) (y0 most-positive-fixnum) (x1 0) (y1 0))
+    (dolist (s strokes)
+      (dolist (p (nth 3 s))
+        (setq x0 (min x0 (car p)) y0 (min y0 (cdr p)) x1 (max x1 (car p)) y1 (max y1 (cdr p)))))
+    (setq x0 (- x0 notable--margin) y0 (- y0 notable--margin)
+          x1 (+ x1 notable--margin) y1 (+ y1 notable--margin))
+    (with-temp-buffer
+      (insert (format "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" fill=\"white\"/>"
+                      x0 y0 (- x1 x0) (- y1 y0))
+              "<g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">")
+      ;; Highlighter first and see-through, the pens over it.
+      (dolist (marker '(t nil))
+        (dolist (s strokes)
+          (pcase-let ((`(,pen ,size ,colour ,points) s))
+            (when (eq marker (equal pen "MARKER"))
+              (insert (format "<polyline stroke=\"%s\" stroke-width=\"%.1f\"%s points=\""
+                              (notable--colour colour) (* size (if marker 1.0 0.6))
+                              (if marker " stroke-opacity=\"0.35\"" "")))
+              ;; Whole pixels, each once: the pen reports many points per pixel.
+              (let (lx ly (n 0))
+                (dolist (p points)
+                  (let ((x (round (car p))) (y (round (cdr p))))
+                    (unless (and (eql x lx) (eql y ly))
+                      (insert (number-to-string x) "," (number-to-string y) " ")
+                      (setq lx x ly y n (1+ n)))))
+                (when (= n 1) (insert (number-to-string lx) "," (number-to-string ly))))
+              (insert "\"/>")))))
+      (insert "</g>")
+      (cons (list x0 y0 (- x1 x0) (- y1 y0)) (buffer-string)))))
+
+(defun notable--svg (drawing width)
+  "DRAWING from `notable--draw' as SVG text, WIDTH pixels wide at most."
+  (pcase-let* ((`((,x ,y ,w ,h) . ,body) drawing)
+               (k (min 1.0 (/ (float width) w))))
+    (concat (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"%.1f %.1f %.1f %.1f\">"
+                    (round (* k w)) (round (* k h)) x y w h)
+            body "</svg>")))
+
+;; A page is drawn once and kept, in memory and on disk, until its strokes
+;; change: decoding them is the slow part (a dense page holds 60,000 points,
+;; seconds of Elisp on the BOOX).
+
+(defvar notable--drawings (make-hash-table :test #'equal)
+  "Page id -> (KEY . DRAWING), DRAWING nil for a page with no ink.")
+
+(defun notable--drawings-dir ()
+  (expand-file-name "notable-ink/" (if (boundp 'doom-cache-dir) doom-cache-dir user-emacs-directory)))
+
+(defun notable--page-key (db id)
+  "What changes when page ID's strokes do: their count and last change."
+  (mapconcat (lambda (v) (format "%s" v))
+             (car (sqlite-select db "SELECT count(*), max(updatedAt) FROM Stroke WHERE pageId = ?" (list id)))
+             "-"))
+
+(defun notable--drawing (id)
+  "Page ID's ink from `notable--draw', or nil if it has none."
+  (notable--with-copy
+   (lambda (db)
+     (let ((key (notable--page-key db id))
+           (file (expand-file-name (concat id ".svgpart") (notable--drawings-dir))))
+       (cdr
+        (or (let ((old (gethash id notable--drawings))) (and (equal key (car old)) old))
+            (puthash id (cons key (or (notable--drawing-read file key)
+                                      (notable--drawing-make db id key file)))
+                     notable--drawings)))))))
+
+(defun notable--drawing-read (file key)
+  "The drawing kept in FILE if it was made for KEY."
+  (when (file-exists-p file)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (let ((head (split-string (buffer-substring 1 (line-end-position)))))
+        (when (equal (car head) key)
+          (cons (mapcar #'string-to-number (cdr head))
+                (buffer-substring (min (point-max) (1+ (line-end-position))) (point-max))))))))
+
+(defun notable--drawing-make (db id key file)
+  "Draw page ID from its strokes in DB; kept in FILE under KEY."
+  (let* ((strokes (delq nil
+                        (mapcar (lambda (row)
+                                  (when-let* ((points (ignore-errors (notable--points (nth 3 row)))))
+                                    (list (nth 0 row) (nth 1 row) (nth 2 row) points)))
+                                (sqlite-select db "SELECT pen, size, color, points FROM Stroke
+                                                   WHERE pageId = ? ORDER BY createdAt"
+                                               (list id)))))
+         (drawing (and strokes (notable--draw strokes))))
+    (when drawing
+      (make-directory (file-name-directory file) t)
+      (with-temp-file file
+        (insert key " " (mapconcat (lambda (v) (format "%.1f" v)) (car drawing) " ") "\n"
+                (cdr drawing))))
+    drawing))
+
+(defun notable--image (id width)
+  "Page ID's ink as an image WIDTH pixels wide at most; nil if it has none."
+  (when-let* ((drawing (notable--drawing id)))
+    ;; At 1:1: Emacs would otherwise scale it up (by 1.5 on the BOOX).
+    (create-image (notable--svg drawing width) 'svg t :scale 1.0 :ascent 'center)))
+
+(defun notable--preview (ov path _link)
+  "Show the ink of the page PATH names on OV; nil if it can't be shown here."
+  (when (and (display-graphic-p)
+             (string-match (concat "\\`/*page[-/]\\(" notable--uuid "\\)") path))
+    (let* ((id (match-string 1 path))
+           (win (get-buffer-window (current-buffer) t))
+           (width (- (if win (window-body-width win t) (frame-text-width)) 40))
+           (image (ignore-errors (notable--image id width))))
+      (when image
+        (overlay-put ov 'display image)
+        (overlay-put ov 'face 'default)
+        (overlay-put ov 'notable-page id)
+        t))))
+
+(defun notable--redraw-pictures ()
+  "Draw again the pages shown in visible buffers: Notable may have changed them."
+  (dolist (buf (seq-uniq (mapcar #'window-buffer (window-list-1 nil nil t))))
+    (with-current-buffer buf
+      (dolist (ov (overlays-in (point-min) (point-max)))
+        (when-let* ((id (overlay-get ov 'notable-page))
+                    (win (get-buffer-window buf t))
+                    (image (ignore-errors (notable--image id (- (window-body-width win t) 40)))))
+          (overlay-put ov 'display image))))))
+
 ;;;; The pages' twins in org (written by notable-twins.py)
 
 (defun notable--notes-dir ()
@@ -199,7 +414,18 @@ Read from notes/hw_*.org."
 
 (defun notable--insert (pages)
   "Links to PAGES at point.
-One page without excerpts goes inline; else a line each."
+With `notable-pictures' (and no excerpts) each page's ink, on a line
+each; else one page without excerpts goes inline, more a line each."
+  (if (and notable-pictures (not notable-excerpts))
+      (let ((start (point)))
+        (dolist (p pages)
+          (unless (bolp) (insert "\n"))
+          (insert (format "[[notable://page/%s]]\n" (plist-get p :id))))
+        (when (derived-mode-p 'org-mode)
+          (org-link-preview-region nil t start (point))))
+    (notable--insert-labelled pages)))
+
+(defun notable--insert-labelled (pages)
   (let ((twins (and notable-excerpts (notable--twins)))
         (inline (and (null (cdr pages)) (not notable-excerpts))))
     (dolist (p pages)
@@ -302,10 +528,17 @@ One page without excerpts goes inline; else a line each."
 
 ;;;; Writing by hand from Emacs (BOOX)
 
-(defvar notable--writing nil "Plist :marker :since :away while Notable is open from `notable-handwrite'.")
+(defvar notable--away nil
+  "While Notable is in front, opened from Emacs: plist :away (Emacs has
+lost focus since), and when writing from `notable-handwrite' :marker and
+:since.")
 
-(defun notable--open (&optional url)
-  "Bring Notable up, at URL (a notable:// link) if given."
+(defun notable--open (&optional url writing)
+  "Bring Notable up, at URL (a notable:// link) if given.
+Back in Emacs, the pages shown are drawn again, and with WRITING (plist
+:marker :since) the pages written meanwhile are linked at its marker."
+  (setq notable--away (append (list :away nil) writing))
+  (add-function :after after-focus-change-function #'notable--focus-changed)
   (if url
       (android-browse-url url)
     (call-process "am" nil 0 nil "start" "-a" "android.intent.action.MAIN"
@@ -313,25 +546,26 @@ One page without excerpts goes inline; else a line each."
 
 ;;;###autoload
 (defun notable-handwrite ()
-  "On the BOOX, write in Notable; the pages you wrote get linked here.
-They are linked once you are back in Emacs.
+  "On the BOOX, write in Notable; the pages you wrote show up here.
+They are linked once you are back in Emacs, each showing its ink.
 Elsewhere, link pages already written (`notable-insert-link')."
   (interactive)
   (if (not IS-ONYX)
       (call-interactively #'notable-insert-link)
-    (setq notable--writing (list :marker (point-marker) :since (- (notable--now-ms) 2000)))
-    (add-function :after after-focus-change-function #'notable--focus-changed)
-    (notable--open)))
+    (notable--open nil (list :marker (point-marker) :since (- (notable--now-ms) 2000)))))
 
 (defun notable--focus-changed ()
-  (when notable--writing
+  (when notable--away
     (if (not (frame-focus-state))
-        (setq notable--writing (plist-put notable--writing :away t))
-      (when (plist-get notable--writing :away)
-        (let ((w notable--writing))
-          (setq notable--writing nil)
+        (setq notable--away (plist-put notable--away :away t))
+      (when (plist-get notable--away :away)
+        (let ((w notable--away))
+          (setq notable--away nil)
           (remove-function after-focus-change-function #'notable--focus-changed)
-          (run-at-time 1 nil #'notable--link-written w))))))
+          ;; Notable may still be saving.
+          (run-at-time 1 nil (lambda ()
+                               (notable--redraw-pictures)
+                               (when (plist-get w :marker) (notable--link-written w)))))))))
 
 (defun notable--link-written (w &optional again)
   "Link the pages written since W was started, where it was started."
@@ -364,7 +598,7 @@ Elsewhere, link pages already written (`notable-insert-link')."
         (when (derived-mode-p 'org-mode)
           (if (fboundp 'org-fold-show-context) (org-fold-show-context) (org-show-context)))))))
 
-(org-link-set-parameters "notable" :follow #'notable--follow)
+(org-link-set-parameters "notable" :follow #'notable--follow :preview #'notable--preview)
 
 (provide 'notable)
 ;;; notable.el ends here

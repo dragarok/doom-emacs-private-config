@@ -88,9 +88,9 @@
   "Big notes offered in each daily review."
   :type 'integer)
 
-(defcustom note-flow-skip-directories '("daily" "blogs")
-  "Directories under the notes that are never walked: the day's pages and
-published posts."
+(defcustom note-flow-skip-directories '("daily" "blogs" "highlights")
+  "Directories under the notes that are never walked: the day's pages,
+published posts, and the BOOX's highlight notes (the tablet writes those)."
   :type '(repeat string))
 
 ;;; Reading a note

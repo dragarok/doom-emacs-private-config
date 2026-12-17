@@ -140,21 +140,13 @@ Zotero is not needed.
 
 * Handwriting
 
-** Write right in the note (BOOX)
+** Write by hand in a note (BOOX)
 Tap the pen button on the toolbar (third, after ⚡ and ⊕), or =SPC n h
-d=: a pad opens where your cursor is.  Write in it with the pen;
-what you write stays exactly where you wrote it.  Under the pad:
-- *✓ Done* keeps it: a picture in =~/org/ink/=, cropped to what you
-  wrote, shown in the note at the size you wrote it.
-- *↶ ↷* take back and put back, strokes and erasing alike.
-- *Erase*, the pen's side button held, or the pen's other end: draw
-  across strokes to take them away.  While the Erase button is on it
-  reads ERASING and the pad's edge is solid.
-- *The dots* pick the colour; the ringed one is in use.
-- *✕* drops the pad and what's on it.
-The line shows as the pen moves (Instant ink, in BooxUltimatum), in
-black; it takes its colour when you lift the pen.  A finger draws too,
-so keep your hand off the pad, or take a stray mark back with ↶.
+h=: Notable opens.  Write on any page, a quick page or a notebook's,
+then come back to Emacs.  The pages you wrote are where your cursor
+was, each showing its ink.  Tap one to open it in Notable; when you
+come back, the note shows what you changed.  Notable does the pen
+(erasing, undo, colours), so it works as Notable does.
 
 ** Your pen pages are in your notes
 Every page you write in Notable on the BOOX gets a heading in
@@ -164,7 +156,7 @@ so search, links and rereads work on pen pages too.
 
 ** Link pages in a note: SPC n h
 - *On the BOOX*: =SPC n h h= opens Notable.  Write, come back to Emacs,
-  and links to the pages you wrote are where your cursor was.
+  and the pages you wrote are where your cursor was (see above).
 - *Anywhere*: =SPC n h l= links a page, a sitting (a notebook's pages
   written one after another, a meeting say) or a whole notebook, newest
   first.  On the Mac =SPC n h h= does the same.
@@ -216,7 +208,7 @@ same way, if it isn't an ordinary word.
 ** Emacs is the BOOX's home screen
 Home opens Emacs, as on the phone, and the BOOX starts into it.  The
 home page has your pins (KOReader, the Library, Notable, EinkBro, Orgro,
-Syncthing, Boox Bridge, BooxUltimatum), Pin / unpin, Day, Lock, Books,
+Syncthing, Boox Bridge), Pin / unpin, Day, Lock, Books,
 Papers and Sync.  Apps the BOOX froze are in Apps with a ❄; opening one unfreezes
 it.  The BOOX's own launcher is still there as "ONYX Launcher".
 
