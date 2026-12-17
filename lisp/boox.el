@@ -218,15 +218,32 @@ finds Gita, not digital)."
                       (string-prefix-p (concat (cdr view) "/") f)))))
         (t (member view (plist-get thing :groups)))))
 
+(defvar boox-list-rows 200
+  "At most this many rows are drawn at first (drawing them all is slow on
+the BOOX); a button under them draws the rest.")
+
+(defvar-local boox--hidden 0 "How many rows are not drawn.")
+(defvar-local boox--all-rows nil "Non-nil: draw every row.")
+
 (defun boox--entries ()
   "This list's entries: the things in view that the search finds."
-  (let ((words (boox--words)))
+  (let* ((words (boox--words))
+         (shown (seq-filter (lambda (thing) (and (boox--in-p thing boox--view)
+                                                 (boox--found-p thing words)))
+                            boox--items))
+         (n (length shown)))
+    (setq boox--hidden (if (or boox--all-rows (<= n boox-list-rows)) 0 (- n boox-list-rows)))
     (setq tabulated-list-entries
-          (delq nil (mapcar (lambda (thing)
-                              (and (boox--in-p thing boox--view)
-                                   (boox--found-p thing words)
-                                   (funcall boox--entry thing)))
-                            boox--items)))))
+          (mapcar boox--entry (if (> boox--hidden 0) (seq-take shown boox-list-rows) shown)))))
+
+(defun boox-list-all-rows ()
+  "Draw every row of this list."
+  (interactive)
+  (setq boox--all-rows t)
+  (let ((pt (point)))
+    (boox--entries)
+    (tabulated-list-print)
+    (goto-char (min pt (point-max)))))
 
 (defun boox--reload ()
   "Read the things again (`tabulated-list-revert-hook')."
@@ -244,6 +261,7 @@ finds Gita, not digital)."
 
 (defun boox--choose (view)
   "Show VIEW; VIEW again lets go of it (a folder: to the one it's in)."
+  (setq boox--all-rows nil)
   (setq boox--view
         (cond ((not (equal view boox--view)) view)
               ((and (eq (car view) 'folder) (string-match "/[^/]*\\'" (cdr view)))
@@ -262,7 +280,7 @@ Empty: everything again; C-g: the search as it was."
                     (with-current-buffer buf
                       (let ((q (and q (not (string-blank-p q)) (string-trim q))))
                         (unless (equal q boox--query)
-                          (setq boox--query q)
+                          (setq boox--query q boox--all-rows nil)
                           (boox--show)))))))
          (typed (lambda ()
                   (let ((q (minibuffer-contents-no-properties)))
@@ -281,7 +299,7 @@ Empty: everything again; C-g: the search as it was."
 (defun boox-list-clear ()
   "Everything again: no search, no shelf."
   (interactive)
-  (setq boox--query nil boox--view nil)
+  (setq boox--query nil boox--view nil boox--all-rows nil)
   (boox--show))
 
 (defun boox--chip (text on action)
@@ -360,7 +378,14 @@ from (KIND . VALUE) to the count; a folder counts what's in those inside."
     counts))
 
 (defun boox--chips-a (&rest _)
-  (when boox--chips (boox--chip-rows)))
+  (when boox--chips
+    (boox--chip-rows)
+    (when (> boox--hidden 0)
+      (let ((inhibit-read-only t))
+        (save-excursion
+          (goto-char (point-max))
+          (insert "\n  ")
+          (boox--chip (format "%d more: show them all" boox--hidden) nil #'boox-list-all-rows))))))
 
 (advice-add 'tabulated-list-print :after #'boox--chips-a)
 
