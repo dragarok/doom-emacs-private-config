@@ -295,6 +295,10 @@ before those (the clock used to follow the agent you were with)."
                 (day (org-summary--parse-iso date))
                 (runs (org-summary-runs day day)))
       (day-log--runs runs clocks))
+    ;; Reading on the BOOX (reading.el): the books' records, a CLOCK line a sitting.
+    (when-let* (((require 'reading nil t))
+                (read (reading-day date)))
+      (insert (format "Read %s: %s\n" (day-log--dur (apply #'+ (mapcar #'cdr read))) (day-log--top read 4))))
     (when clocks
       (insert "\nClocked\n")
       (dolist (c clocks)

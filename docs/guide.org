@@ -222,8 +222,29 @@ it.  The BOOX's own launcher is still there as "ONYX Launcher".
 
 ** Your books: Books
 All the books NeoReader knows, last read first, with how far in you
-are.  Tap a title (or RET) to open it in NeoReader where you left it;
-K opens it in KOReader.  =M-x boox-books= anywhere on the BOOX.
+are and how long you've read it.  Tap a title (or RET) to open it in
+NeoReader where you left it; K opens it in KOReader.  Note (or +) is
+your note for the book, linked to its reading record (n); + makes one.
+=M-x boox-books= anywhere on the BOOX.
+
+*** Finding one: the chips above the list
+Above Books and Papers sit rows of chips, each with how many it holds.
+One tap narrows the list to it; a tap on the chosen one lets go.
+- Reading, Favourites (NeoReader's heart), Unread, Finished,
+  Highlights, Your notes; New (papers added this month).
+- Books: Shelves, your folders under Books/.  Tap one and the folders
+  inside it show up in a row of their own (In Sanskrit: Upanishads,
+  Puranas, ...); ‹ goes back up.  Unsorted is what's loose in Books/,
+  Elsewhere what's outside it.  Collections are NeoReader's.
+- Papers: Topics, from the papers' arXiv subjects (Language, Machine
+  Learning, AI, Vision, ...).
+- Search (or /): the list narrows as you type.  Every word has to start
+  a word somewhere in the title, the author, the file's name or its
+  folder (papers: topics, year, citekey too); accents don't matter.
+  While you search, the chips count what it found, so you see which
+  shelf holds it.  Clear (C) lets go of search and shelf.
+The list keeps its shelf and search until you change them, also when it
+catches up after you've been reading.
 
 ** Your papers: Papers
 Every paper in the library (citar's, and loose PDFs beside it): the ones
@@ -233,8 +254,9 @@ last read it and how many highlights it has.  One tap each, no "Open
 with":
 - the title :: NeoReader, where you left it (RET)
 - KO :: KOReader (K)
-- note, or + :: the paper's note; + makes it, asking why this paper (n)
-- the count :: its highlights note (h)
+- note, or + :: the paper's note, linked to its reading record; + makes
+  it, asking why this paper (n)
+- the count :: its reading record: time read and highlights (h)
 A paper you read from a copy elsewhere (in Download, say) is that copy,
 with its place and highlights, when the file names match.  Back from a
 reader the list catches up by itself a moment later.  The toolbar's
@@ -268,13 +290,37 @@ if nothing has been in sync for 3 hours.  "Sync now" in Boox Bridge does
 it at once, and so does Sync on the home page; the app shows when
 everything was last in sync.  Wi-Fi you turned on yourself stays on.
 
-** Your highlights are notes
-Every book you highlight in NeoReader has a note in
-=~/org/notes/highlights/hl_BOOK.org=: a heading per chapter, a heading
-per highlight with the quote and the note you typed, tagged with its
-colour.  The tablet writes them and rewrites them when highlights
-change, so keep your own thoughts in your own note and link to it.
-They reach the Mac with the next sync.  Note walks skip them.
+** Every book keeps its own record
+Each book you read on the BOOX for five minutes or more, or highlight in,
+has a reading record in =~/org/notes/highlights/hl_BOOK.org=.  It holds
+how far in you are, when you started, last read and finished it, how
+long you've read it, and every sitting as an org clock line, from
+NeoReader's own reading statistics.  There's nothing to start or stop.
+Below that come the highlights: a heading per chapter, and per highlight
+the quote, the note you typed and its colour as a tag.  Each highlight
+has its own ID, so you can link to it.  The tablet rewrites the record
+as you read: keep your thoughts in your own note.  Records reach the Mac
+with the next sync, and note walks skip them.
+
+** Your note for a book leads to everything
+Tap note or + in Books, Papers or the Reading list, and your note for
+that book opens with a line linking its reading record (and its pen
+notes, when you've written in it):
+- a paper's note is its citekey note (=SPC n r p=), found by the
+  paper's file;
+- a book's note is your BR note for it (=:bookreview:=), found by title;
+  + makes one.
+You're asked which note only when two could be it, and only once: after
+that the link says.  In the note, =SPC n r q= puts one of the book's
+highlights in as a quote, with a link to that very highlight, so your
+thought sits under the passage it's about.
+
+** Everything you've read: SPC n r R
+Every book and paper you've read, last read first: how far in, the time
+read, when, highlights, pen notes and your note.  The top line shows the
+time read in the last 7 days, this month and in all.  Tap a title for
+your note, the count for the record, pen for the pen notes; o opens the
+book.  The day's review shows what you read that day too ("Read 42m: …").
 
 ** Colours mean what you say: ~/org/reading.org
 =- yellow :: idea= tags yellow highlights =:idea:=; =- black :: skip=

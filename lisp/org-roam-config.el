@@ -11,6 +11,12 @@
 ;; ORG ROAM CONFIGURATION
 ;; ============================================================
 
+;; Every book and paper read, its time and highlights (the BOOX writes them),
+;; tied to your note for it: reading.el.
+(autoload 'reading-list "reading" nil t)
+(autoload 'reading-quote "reading" nil t)
+(autoload 'reading-note "reading" nil t)
+
 (use-package! org-roam
   :config
   ;; Doom's `+org-roam-try-init-db-a' is KEPT (it used to be removed here).
@@ -247,6 +253,8 @@ References from files that are already backlinking to NODE are excluded."
          :desc "Break big notes down"          "B" #'note-flow-split
          :desc "Reread today's note"           "o" #'note-flow-reread
          :desc "Add a paper"                   "p" #'papers-add
+         :desc "Reading: books, time, notes"   "R" #'reading-list
+         :desc "Quote a highlight"             "q" #'reading-quote
          :desc "Words to find this note by"    "w" #'note-flow-search-words
          (:prefix ("l" . "Roam Alias")
           :desc "Add alias"                    "a" #'org-roam-alias-add
