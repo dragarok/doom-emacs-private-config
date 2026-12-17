@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A pen writing a line: the BOOX toolbar's "write by hand here" (ink-pad). -->
+<!-- A pencil: the BOOX toolbar's Write (notable-handwrite). Made by make-icons.py. -->
 <svg width="800px" height="800px" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M15.5 4.5L19.5 8.5L9 19H5V15L15.5 4.5Z" stroke="#1C274C" stroke-width="1.5" stroke-linejoin="round"/>
-<path d="M13.5 6.5L17.5 10.5" stroke="#1C274C" stroke-width="1.5"/>
-<path d="M12 21.25C14 20.25 16 20.25 18 21.25" stroke="#1C274C" stroke-width="1.5" stroke-linecap="round"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M17.29 11.45L17.29 11.45L19.70 9.04L19.79 8.93L19.86 8.80L19.90 8.66L19.92 8.51L19.90 8.36L19.86 8.22L19.79 8.09L19.70 7.98L16.02 4.30L15.91 4.21L15.78 4.14L15.64 4.10L15.49 4.08L15.34 4.10L15.20 4.14L15.07 4.21L14.96 4.30L5.20 14.06L5.11 14.17L5.05 14.29L5.00 14.42L3.87 19.23L3.85 19.38L3.86 19.53L3.90 19.68L3.97 19.81L4.07 19.93L4.19 20.03L4.32 20.10L4.47 20.14L4.62 20.15L4.77 20.13L9.58 19.00L9.71 18.95L9.83 18.89L9.94 18.80L17.29 11.45ZM14.15 7.24L15.49 5.89L18.11 8.51L16.76 9.85ZM15.70 10.91L9.03 17.59L5.61 18.39L6.41 14.97L13.09 8.30Z" fill="#1C274C"/>
 </svg>
