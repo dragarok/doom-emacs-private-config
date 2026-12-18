@@ -548,6 +548,8 @@ Back in Emacs, the pages shown are drawn again, and with WRITING (plist
 (defun notable-handwrite ()
   "On the BOOX, write in Notable; the pages you wrote show up here.
 They are linked once you are back in Emacs, each showing its ink.
+Started from somewhere that isn't a note you can write in (the home
+screen, Books, the agenda), they go under Logs in today's daily note.
 Elsewhere, link pages already written (`notable-insert-link')."
   (interactive)
   (if (not IS-ONYX)
@@ -567,17 +569,45 @@ Elsewhere, link pages already written (`notable-insert-link')."
                                (notable--redraw-pictures)
                                (when (plist-get w :marker) (notable--link-written w)))))))))
 
+(defun notable--note-p (marker)
+  "Non-nil if MARKER is in a note pages can be linked in: a live org
+buffer visiting a file, not read-only (the home screen and lists are)."
+  (let ((buf (marker-buffer marker)))
+    (and (buffer-live-p buf)
+         (with-current-buffer buf
+           (and (derived-mode-p 'org-mode) (buffer-file-name) (not buffer-read-only))))))
+
+(defun notable--link-in-daily (pages)
+  "Link PAGES on a new line under Logs in today's daily note, and save it."
+  (require 'day-log)
+  (let ((at (day-log-log-item "Written by hand")))
+    (with-current-buffer (marker-buffer at)
+      (save-excursion
+        (goto-char at)
+        (let ((start (point)))
+          (dolist (p pages)
+            (insert "\n  " (if notable-pictures
+                               (format "[[notable://page/%s]]" (plist-get p :id))
+                             (format "[[notable://page/%s][%s]]" (plist-get p :id) (notable--label p)))))
+          (when notable-pictures
+            (org-link-preview-region nil t start (point)))))
+      (save-buffer))
+    (set-marker at nil)))
+
 (defun notable--link-written (w &optional again)
-  "Link the pages written since W was started, where it was started."
+  "Link the pages written since W was started, where it was started;
+in today's daily note if that wasn't a note (see `notable--note-p')."
   (let* ((since (plist-get w :since))
          (marker (plist-get w :marker))
          (pages (seq-filter (lambda (p) (>= (plist-get p :last) since)) (notable--pages))))
-    (cond ((not (buffer-live-p (marker-buffer marker))))
-          (pages
+    (cond ((and pages (notable--note-p marker))
            (with-current-buffer (marker-buffer marker)
              (goto-char marker)
              (notable--insert (notable--in-order pages)))
            (message "Linked %d page(s) from Notable" (length pages)))
+          (pages
+           (notable--link-in-daily (notable--in-order pages))
+           (message "Linked %d page(s) from Notable in today's note" (length pages)))
           ((not again) (run-at-time 3 nil #'notable--link-written w t))   ; Notable may still be saving
           (t (message "Nothing new written in Notable")))))
 

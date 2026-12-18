@@ -79,7 +79,7 @@ POCO devices use 64x64, ONYX e-readers use 80x80."
       (when (bound-and-true-p IS-ONYX)
         (keymap-set-after (default-value 'tool-bar-map) "<notable-handwrite>"
           `(menu-item "Write" notable-handwrite
-            :help "Write by hand in Notable; back here, the pages show in the note"
+            :help "Write by hand in Notable; back here, the pages show in the note (on the home screen: in today's note)"
             :image (image :type svg :file "~/.doom.d/toolbar-assets/ink-pen.svg"
                           :height ,icon-size :width ,icon-size)))
         ;; Sync now (boox.el): Boox Bridge runs Syncthing in the background, then stops it.

@@ -370,6 +370,23 @@ before those (the clock used to follow the agent you were with)."
                       "#+title: " date "\n"))
             (current-buffer))))))
 
+(defun day-log-log-item (&optional text)
+  "A new \"- =HH:MM= TEXT\" line under Logs in today's daily note.
+Returns a marker at the line's end, in the note's buffer (not saved)."
+  (with-current-buffer (day-log-daily-buffer (format-time-string "%F") t)
+    (org-with-wide-buffer
+     (goto-char (point-min))
+     (if (re-search-forward "^\\* Logs\\b" nil t)
+         (if (re-search-forward "^\\* " nil t)
+             (goto-char (line-beginning-position))
+           (goto-char (point-max)))
+       (goto-char (point-max))
+       (unless (bolp) (insert "\n"))
+       (insert "* Logs\n"))
+     (unless (bolp) (insert "\n"))
+     (insert (format-time-string "- =%H:%M= ") (or text "") "\n")
+     (copy-marker (1- (point))))))
+
 (defun day-log--find (date &optional create)
   "Where DATE's review is, as (BUFFER . POS): its daily note's, else an old
 one in `org-dailyreview-file'.  With CREATE, one is added to the daily

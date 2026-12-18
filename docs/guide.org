@@ -148,6 +148,10 @@ was, each showing its ink.  Tap one to open it in Notable; when you
 come back, the note shows what you changed.  Notable does the pen
 (erasing, undo, colours), so it works as Notable does.
 
+Tapped from the home screen, Books, Papers or the agenda (anywhere that
+isn't a note), the pages go into today's daily note instead, under
+Logs on a line with the time, and you stay where you were.
+
 ** Your pen pages are in your notes
 Every page you write in Notable on the BOOX gets a heading in
 =~/org/notes/hw_NOTEBOOK.org=: a link that opens it in Notable, its
