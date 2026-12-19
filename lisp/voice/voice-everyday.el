@@ -55,6 +55,23 @@ PROMPT, TEXT's words typed, so a tap finishes it."
     (org-timer-set-timer minutes)
     (format "Timer: %d minutes" minutes)))
 
+(defun voice-people-met (text)
+  "You met someone: TEXT names them, and maybe \"... about ...\".
+A name said clearly is taken; else it is asked, the words typed, and a
+new name makes a note for them (people.el)."
+  (require 'people)
+  (let* ((text (string-trim (or text "")))
+         (name (if (string-match "\\`\\(.*?\\)[ \t]+about[ \t]+\\(.*\\)\\'" text) (match-string 1 text) text))
+         (about (and (string-match "\\`.*?[ \t]+about[ \t]+\\(.*\\)\\'" text) (match-string 1 text)))
+         (names (mapcar #'car (people--by-recent)))
+         (ranked (and (not (string-empty-p name)) (voice-match-strings names name 5)))
+         (pick (if (and ranked (eq (voice-match-decide ranked) 'act))
+                   (plist-get (nth 2 (car ranked)) :title)
+                 (let ((voice--fill nil))
+                   (completing-read "Met: " names nil nil (and (not (string-empty-p name)) (voice--typed name))))))
+         (person (people-note pick)))
+    (people-met person about)))
+
 ;;;; What to say
 
 (voice-action '("save all" "save everything" "save org files" "save org buffers")
@@ -99,6 +116,15 @@ PROMPT, TEXT's words typed, so a tap finishes it."
 (voice-action '("smaller" "smaller text" "zoom out" "text smaller") #'text-scale-decrease :quiet t :name "smaller text")
 
 (voice-action '("time" "what time is it" "what's the time") #'voice-time :quiet t :name "time")
+
+;; People (people.el): log a meeting right after it, find who said what.
+(voice-action '("met …" "i met …" "just met …" "i just met …" "log a meeting with …")
+              #'voice-people-met :slot 'text :name "met someone")
+
+(voice-action '("who did i talk to about …" "who did i meet about …" "find people …" "search people …")
+              #'people-search :slot 'text :name "find people")
+
+(voice-action '("people" "show people" "my people") #'people-list :name "people")
 
 (voice-action '("timer …" "set a timer for …" "set timer for …" "set a timer …" "timer for …")
               #'voice-timer :slot 'text :quiet t :name "timer")

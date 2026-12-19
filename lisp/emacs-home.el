@@ -563,12 +563,21 @@ crossed out otherwise.")
          'face 'android-homepage-title)
         (insert "\n  "))
       ;; What falls due today: yours, and what others owe you (people.el).
-      (when-let* (((featurep 'people))
+      (when-let* (((require 'people nil t))
                   (due (ignore-errors (people-today-counts (emacs-home--today))))
                   ((> (+ (car due) (cdr due)) 0)))
         (insert-text-button
          (format "☐  Due today: %d mine · %d delegated" (car due) (cdr due))
          'action (lambda (_) (usage-log-call "dashboard" #'people-owed))
+         'follow-link t
+         'face 'android-homepage-title)
+        (insert "\n  "))
+      ;; Who you meant to see by now (their note's REACH_EVERY).
+      (when-let* (((require 'people nil t))
+                  (late (ignore-errors (people-overdue (emacs-home--today)))))
+        (insert-text-button
+         (format "↻  Reconnect: %s" (mapconcat (lambda (o) (car (car o))) (seq-take late 3) ", "))
+         'action (lambda (_) (usage-log-call "dashboard" #'people-list))
          'follow-link t
          'face 'android-homepage-title)
         (insert "\n  "))
@@ -589,6 +598,11 @@ crossed out otherwise.")
     (insert "    ")
     (insert-text-button "Day"
                         'action (lambda (_) (usage-log-call "dashboard" #'day-log-today))
+                        'follow-link t
+                        'face 'android-homepage-title)
+    (insert "    ")
+    (insert-text-button "People"
+                        'action (lambda (_) (usage-log-call "dashboard" #'people-list))
                         'follow-link t
                         'face 'android-homepage-title)
     (insert "    ")

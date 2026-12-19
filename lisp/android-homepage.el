@@ -64,7 +64,7 @@
                  (list :icon (nerd-icons-faicon "nf-fa-lightbulb_o")
                        :title "Reread" :desc "Today's note" :action 'note-flow-reread)
                  (list :icon (nerd-icons-faicon "nf-fa-share_alt")
-                       :title "Graph" :desc "Org-roam graph" :action 'org-roam-ui-open)))
+                       :title "Graph" :desc "Org-roam graph" :action '+org-roam-ui-open)))
 
           (list "Tools"
                 (list

@@ -7,7 +7,8 @@
 ;;
 ;; It goes in that day's daily note as "* Weekly Review": the week as it was
 ;; written (each day's line, energy, whether the first thing happened), who
-;; was met, what is open and late, then three lines of yours.  SPC o v w
+;; was met (from their notes' meeting lines), who is due a reconnect, what
+;; is open and late, then three lines of yours.  SPC o v w
 ;; makes it now, whatever the day.
 
 ;;; Code:
@@ -44,17 +45,9 @@ or before DATE."
 (defun week-review--line (date prompt)
   (or (day-log--at date (day-log--line prompt)) ""))
 
-(defun week-review--names (links)
-  "The names in LINKS, a \"Met\" line."
-  (let (names (start 0))
-    (while (string-match "\\[\\[[^]]+\\]\\[\\([^]]+\\)\\]\\]" links start)
-      (push (match-string 1 links) names)
-      (setq start (match-end 0)))
-    names))
-
 (defun week-review--facts (date)
   "The week up to DATE, as org text."
-  (let ((written 0) (energy nil) (met (make-hash-table :test #'equal)) days)
+  (let ((written 0) (energy nil) days)
     (dotimes (i 7)
       (let* ((d (day-log--shift date (- i 6)))
              (one (week-review--line d "One line about today"))
@@ -62,8 +55,6 @@ or before DATE."
              (first (week-review--line d "First thing, done?")))
         (unless (string-empty-p one) (cl-incf written))
         (when (> e 0) (push e energy))
-        (dolist (name (week-review--names (week-review--line d "Met")))
-          (puthash name (1+ (gethash name met 0)) met))
         (push (format "- %s%s  %s%s\n"
                       (format-time-string "%a %e" (org-time-string-to-time d))
                       (if (> e 0) (format "  %d" e) "   ")
@@ -76,13 +67,16 @@ or before DATE."
                                               tasks)))
            (mine (seq-remove (lambda (task) (plist-get task :delegated)) open))
            (theirs (seq-filter (lambda (task) (plist-get task :delegated)) open))
-           (people (let (l) (maphash (lambda (k v) (push (format "%s%s" k (if (> v 1) (format " ×%d" v) "")) l)) met)
-                           (sort l #'string<))))
+           (people (sort (mapcar (lambda (m) (format "%s%s" (car (car m)) (if (> (cdr m) 1) (format " ×%d" (cdr m)) "")))
+                                 (people-met-between (day-log--shift date -6) date))
+                         #'string<))
+           (reconnect (mapcar (lambda (o) (car (car o))) (people-overdue date))))
       (concat
        (format "Written %d of 7%s\n" written
                (if energy (format " · energy %.1f" (/ (apply #'+ energy) (float (length energy)))) ""))
        (apply #'concat (nreverse days))
        (if people (format "Met: %s\n" (string-join people " · ")) "")
+       (if reconnect (format "Reconnect: %s\n" (string-join reconnect " · ")) "")
        (format "Open: %d mine (%d late) · %d delegated (%d late)\n"
                (length mine) (funcall late mine) (length theirs) (funcall late theirs))))))
 

@@ -366,9 +366,9 @@ On the phone it nags after 8 PM until the review is written.  In order,
 it:
 1. asks whether this morning's first thing happened: yes, partly, no
 2. shows the day's facts and asks for your three lines
-3. who you met, one by one: pick or type a name, then what it was
-   about.  Each person's note gets the day under =* Meetings=; someone
-   new gets a note.  RET on an empty name ends it.
+3. who you met: those you logged during the day are named, and it
+   asks only "anyone else?", one by one: a name, then what it was
+   about.  RET on an empty name ends it.
 4. every task due today or before, one by one: done (or "they did
    it"), tomorrow, another day, keep, drop
 5. anything new to do or delegate, one by one: what, with whom, who
@@ -385,6 +385,36 @@ moves out of tasks, projects, inbox and ideas into the =archive=
 folder.  On the Mac, the agents' finished tasks go the same way.  What
 you finished today stays until tomorrow's review.  The reviews still
 count the archived tasks' time.  =M-x archive-done= does it any time.
+The day's page starts with *Planned*: last night's first thing and
+what falls due.  On the phone's home screen, under ☀ First, *Due
+today* counts yours and what others owe you; tap it for the list.
+
+** People: Home's People button, SPC o v P
+Everyone with a note tagged =:person:= is here.  The screen shows who to
+reconnect with, who you met lately, and everyone else, with *+ Met
+someone* and *Find by what was said* at the top.
+
+- *Met someone, right after*: tap it, pick the name (whoever you met
+  last comes first; a new name gets a note), one line about it.  Or say
+  it to the island: "met Sagar about the Gulmi model".  The line goes
+  under =* Meetings= in their note, linked to the day.
+- *A person's page*: tap a name.  When you last met and how often, what
+  you're doing for them and they for you (tap a task: done, tomorrow,
+  another day, keep, drop), every meeting, the note's headings.  *+ Task*
+  adds one with them; *Send what's open* opens the phone's share sheet
+  (Telegram, mail) with it as plain text (on the Mac it's copied).
+- *Reconnect*: on a page, tap *How often to meet?* once, say every 3
+  weeks.  When that has passed since you last met, they show on Home
+  (↻ Reconnect), on the People screen and in the weekly review.
+- *Find by what was said*: "Gulmi" finds every meeting line, note line
+  and task about it, by person.  By voice: "who did I talk to about
+  Gulmi".
+
+Tasks: one you do is =TODO=, one someone does for you is =WAITING=; both
+have a deadline and link the person (=:FOR:= or =:DELEGATED_TO:=), in
+=agenda/tasks.org=.  =SPC o v O= shows everything open by date;
+=SPC o v S= sends what's open with one person.
+
 The day's page starts with *Planned*: last night's first thing and
 what falls due.  On the phone's home screen, under ☀ First, *Due
 today* counts yours and what others owe you; tap it for the list.

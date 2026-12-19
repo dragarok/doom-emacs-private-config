@@ -271,6 +271,10 @@
 ;; asked in the evening review (people.el, week-review.el).
 (autoload 'people-owed "people" nil t)
 (autoload 'people-share "people" nil t)
+(autoload 'people-list "people" nil t)
+(autoload 'people-met "people" nil t)
+(autoload 'people-page "people" nil t)
+(autoload 'people-search "people" nil t)
 (autoload 'week-review "week-review" nil t)
 ;; The reviews' numbers and charts (was the Python orgsummary), as dynamic
 ;; blocks; also loaded on first use, and by the review captures.
@@ -392,6 +396,7 @@
        :desc "Weekly review (long)"    "W" (cmd! (org-capture nil "rw"))
        :desc "Owed and delegated"      "O" #'people-owed
        :desc "Share with a person"     "S" #'people-share
+       :desc "People"                  "P" #'people-list
        :desc "Last week's review"      "l" (cmd! (org-capture nil "rl"))
        :desc "Monthly review"          "m" (cmd! (org-capture nil "rm"))
        :desc "Calendar"                "c" #'timebox-calendar

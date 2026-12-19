@@ -568,14 +568,15 @@ skips a line or a topic; q stops the walk.  DATE is today's review (the day turn
             (day-log--set-line prompt answer))))
       ;; People met, what fell due, what's new to do or delegate (people.el).
       (when (require 'people nil t)
-        (let* ((day-id (with-current-buffer review
-                         (org-with-wide-buffer (org-entry-get (point-min) "ID"))))
-               (links (people-ask-met (if day-id (format "[[id:%s][%s]]" day-id date) date))))
+        ;; Those logged during the day (`people-met') are said, not asked.
+        (let ((links (people-ask-met date)))
           (when links
             (with-current-buffer review
               (goto-char pos)
-              (let ((old (day-log--line "Met")))
-                (day-log--set-line "Met" (string-join (if (string-empty-p old) links (cons old links)) ", "))))))
+              (let* ((old (day-log--line "Met"))
+                     (new (seq-remove (lambda (l) (string-search l old)) links)))
+                (when new
+                  (day-log--set-line "Met" (string-join (if (string-empty-p old) new (cons old new)) ", ")))))))
         (when-let* ((due (people-check-due date)))
           (with-current-buffer review (goto-char pos) (day-log--set-line "Due today" due)))
         (people-ask-tasks))

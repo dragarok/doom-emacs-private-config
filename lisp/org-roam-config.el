@@ -299,6 +299,69 @@ References from files that are already backlinking to NODE are excluded."
         org-roam-ui-update-on-save t
         org-roam-ui-open-on-start t))
 
+;; On the phone org-roam-ui never opened, and nothing said why.  The Graph
+;; button runs it a step at a time, and every step goes to
+;; ~/org/logs/roam_ui_HOST.txt (synced, so the Mac can read the phone's):
+;; loaded, web build there, server up, the page answers, browser asked,
+;; the browser connected, the graph sent and how long that took.
+(defun +org-roam-ui--log (fmt &rest args)
+  (let ((line (apply #'format fmt args)))
+    (ignore-errors
+      (let ((inhibit-message t))
+        (write-region (concat (format-time-string "%F %T  ") line "\n") nil
+                      (expand-file-name (format "roam_ui_%s.txt" (system-name)) org-logs-directory)
+                      'append 'silent)))
+    (message "Graph: %s" line)))
+
+;;;###autoload
+(defun +org-roam-ui-open ()
+  "Open org-roam-ui in the browser, saying (and logging) each step."
+  (interactive)
+  (let ((step "loading"))
+    (condition-case err
+        (progn
+          (require 'org-roam)
+          (require 'websocket)
+          (require 'simple-httpd)
+          (require 'org-roam-ui)
+          (+org-roam-ui--log "loaded; web build %s"
+                             (if (file-exists-p (expand-file-name "index.html" org-roam-ui-app-build-dir))
+                                 "there" (format "MISSING at %s" org-roam-ui-app-build-dir)))
+          (setq step "starting the server")
+          (unless org-roam-ui-mode
+            (let ((org-roam-ui-open-on-start nil)) (org-roam-ui-mode 1)))
+          (+org-roam-ui--log "server: http %s, websocket %s"
+                             (if (process-live-p (get-process "httpd")) "up" "DOWN")
+                             (if org-roam-ui-ws-server "up" "DOWN"))
+          (setq step "asking the server for the page")
+          (let ((answer (ignore-errors
+                          (let ((buf (url-retrieve-synchronously
+                                      (format "http://127.0.0.1:%d/" org-roam-ui-port) t t 10)))
+                            (prog1 (with-current-buffer buf
+                                     (goto-char (point-min))
+                                     (buffer-substring (point) (line-end-position)))
+                              (kill-buffer buf))))))
+            (+org-roam-ui--log "the page: %s" (or answer "NO ANSWER")))
+          (setq step "opening the browser")
+          (let ((url (format "http://localhost:%d" org-roam-ui-port)))
+            (if (fboundp 'android-browse-url) (android-browse-url url) (browse-url url))
+            (+org-roam-ui--log "browser asked for %s; waiting for it to connect" url)))
+      (error (+org-roam-ui--log "FAILED %s: %S" step err)))))
+
+(with-eval-after-load 'org-roam-ui
+  ;; The browser's side: when it connects, and the graph it gets.
+  (define-advice org-roam-ui--ws-on-open (:before (&rest _) +log)
+    (+org-roam-ui--log "browser connected"))
+  (define-advice org-roam-ui--send-graphdata (:around (fn &rest args) +log)
+    (let ((t0 (float-time)))
+      (condition-case err
+          (prog1 (apply fn args)
+            (+org-roam-ui--log "graph sent: %d notes in %.1f s"
+                               (caar (org-roam-db-query [:select (funcall count *) :from nodes]))
+                               (- (float-time) t0)))
+        (error (+org-roam-ui--log "FAILED sending the graph: %S" err)
+               (signal (car err) (cdr err)))))))
+
 ;; ============================================================
 ;; ROAM FILE SEARCH
 ;; ============================================================
