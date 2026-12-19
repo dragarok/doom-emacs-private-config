@@ -267,6 +267,11 @@
 (autoload 'day-log-open "day-log" nil t)
 (autoload 'day-log-close-pending "day-log" nil t)
 (autoload 'day-log-written-p "day-log")
+;; People met, tasks and delegations by deadline, the weekly review: all
+;; asked in the evening review (people.el, week-review.el).
+(autoload 'people-owed "people" nil t)
+(autoload 'people-share "people" nil t)
+(autoload 'week-review "week-review" nil t)
 ;; The reviews' numbers and charts (was the Python orgsummary), as dynamic
 ;; blocks; also loaded on first use, and by the review captures.
 (autoload 'org-summary-dashboard "org-summary" nil t)
@@ -383,7 +388,10 @@
        :desc "Charts folder"           "p" #'org-summary-plots
        :desc "Refresh review blocks"   "r" #'org-summary-refresh
        :desc "Daily review"            "t" #'day-log-review
-       :desc "Weekly review"           "w" (cmd! (org-capture nil "rw"))
+       :desc "Weekly review"           "w" #'week-review
+       :desc "Weekly review (long)"    "W" (cmd! (org-capture nil "rw"))
+       :desc "Owed and delegated"      "O" #'people-owed
+       :desc "Share with a person"     "S" #'people-share
        :desc "Last week's review"      "l" (cmd! (org-capture nil "rl"))
        :desc "Monthly review"          "m" (cmd! (org-capture nil "rm"))
        :desc "Calendar"                "c" #'timebox-calendar
@@ -1741,7 +1749,7 @@ selected, then the current line."
           ("DONE" :foreground "slategrey" :weight bold)))
 
   (setq org-todo-keywords
-        '((sequence "TODO(t)" "NEXT(n)" "ACTIVE(a)" "REVISE(y)" "REVIEW(r@/!)" "|" "DONE(d!/!)")
+        '((sequence "TODO(t)" "NEXT(n)" "ACTIVE(a)" "REVISE(y)" "REVIEW(r@/!)" "WAITING(w!)" "|" "DONE(d!/!)")
           ;; (sequence "TOREAD(t)" "READING(r!)" "SUMMARISING(s!)" "|" "DONE(d!/!)")
           ;; (sequence "REREADING(w!)" "SUMMARISING(s!)" "|" "DONE(d!/!)")
           ;; (sequence "TOWATCH(t)" "WATCHING(w!)"  "|" "WATCHED(W!)" "WATCHEDTWICE(T!)" "WATCHEDTHRICE(H!)" "ALWAYSWATCHING(A!)")

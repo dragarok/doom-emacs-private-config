@@ -562,6 +562,16 @@ crossed out otherwise.")
          'follow-link t
          'face 'android-homepage-title)
         (insert "\n  "))
+      ;; What falls due today: yours, and what others owe you (people.el).
+      (when-let* (((featurep 'people))
+                  (due (ignore-errors (people-today-counts (emacs-home--today))))
+                  ((> (+ (car due) (cdr due)) 0)))
+        (insert-text-button
+         (format "☐  Due today: %d mine · %d delegated" (car due) (cdr due))
+         'action (lambda (_) (usage-log-call "dashboard" #'people-owed))
+         'follow-link t
+         'face 'android-homepage-title)
+        (insert "\n  "))
       (insert-text-button
        (if emacs-home--last-task
            (format "○  No clock  ·  resume: %s" emacs-home--last-task)

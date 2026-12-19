@@ -174,8 +174,9 @@ you added to it."
     (cancel-timer weekly-review-reminder-timer)
     (setq weekly-review-reminder-timer nil))
 
-  ;; Schedule for next Monday at 8 PM
-  (schedule-next-weekly-prompt))
+  ;; Off: the weekly review comes inside Saturday's daily review now
+  ;; (week-review.el), so it needs no reminder of its own.
+  nil)
 
 ;;; The phone: a notification every so often until the review is written
 

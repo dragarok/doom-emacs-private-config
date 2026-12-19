@@ -45,6 +45,7 @@
 (require 'org-datetree)
 (require 'org-id)
 (require 'meetings)
+(require 'people)
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
@@ -286,6 +287,15 @@ before those (the clock used to follow the agent you were with)."
                                                        (day-log--overlap (car s) (cadr s) covered))))))
          (done (day-log--done date))
          (used (usage-log-entries date date)))
+    ;; The day's plan: last night's first thing and what falls due (people.el).
+    (let ((first (day-log--at (day-log--shift date -1) (day-log--line "First thing tomorrow")))
+          (due (and (require 'people nil t) (ignore-errors (people-today-counts date)))))
+      (when (or (and first (not (string-empty-p first))) (and due (> (+ (car due) (cdr due)) 0)))
+        (insert (format "Planned: %s%s\n"
+                        (if (and first (not (string-empty-p first))) (format "first thing %s" first) "")
+                        (if (and due (> (+ (car due) (cdr due)) 0))
+                            (format " · due %d of mine, %d delegated" (car due) (cdr due))
+                          "")))))
     (insert (format "Clocked %s on %d task%s · phone %s%s, %s of it under no clock\n"
                     (day-log--dur clocked) (length clocks) (if (= 1 (length clocks)) "" "s")
                     (day-log--dur screen) (if (and sessions (cadr phone)) " (estimated)" "")
@@ -540,6 +550,15 @@ skips a line or a topic; q stops the walk.  DATE is today's review (the day turn
   (let ((date (or date (day-log--today))))
     (day-log-open date)
     (let ((review (current-buffer)) (pos (day-log--entry date)))
+      ;; Did last night's first thing happen?
+      (let ((first (day-log--at (day-log--shift date -1) (day-log--line "First thing tomorrow"))))
+        (when (and first (not (string-empty-p first))
+                   (string-empty-p (with-current-buffer review (goto-char pos) (day-log--line "First thing, done?"))))
+          (let ((answer (completing-read (format "\"%s\": did it happen? " first) '("yes" "partly" "no") nil t)))
+            (unless (string-empty-p answer)
+              (with-current-buffer review
+                (goto-char pos)
+                (day-log--set-line "First thing, done?" (format "%s (%s)" answer first)))))))
       (dolist (prompt day-log-prompts)
         (let ((answer (string-trim
                        (read-string (format "%s: " prompt)
@@ -547,8 +566,24 @@ skips a line or a topic; q stops the walk.  DATE is today's review (the day turn
           (with-current-buffer review
             (goto-char pos)
             (day-log--set-line prompt answer))))
+      ;; People met, what fell due, what's new to do or delegate (people.el).
+      (when (require 'people nil t)
+        (let* ((day-id (with-current-buffer review
+                         (org-with-wide-buffer (org-entry-get (point-min) "ID"))))
+               (links (people-ask-met (if day-id (format "[[id:%s][%s]]" day-id date) date))))
+          (when links
+            (with-current-buffer review
+              (goto-char pos)
+              (let ((old (day-log--line "Met")))
+                (day-log--set-line "Met" (string-join (if (string-empty-p old) links (cons old links)) ", "))))))
+        (when-let* ((due (people-check-due date)))
+          (with-current-buffer review (goto-char pos) (day-log--set-line "Due today" due)))
+        (people-ask-tasks))
       ;; Saving it written closes it, :written: (`day-log--close-if-written').
       (with-current-buffer review (save-buffer))
+      ;; The week's review, on the day the week ends or the first evening after.
+      (when (and (require 'week-review nil t) (week-review-due-p date))
+        (week-review date))
       (when (and (require 'org-flow nil t) (org-flow-undated))
         (org-flow-date-undated))
       (when (require 'note-flow nil t)

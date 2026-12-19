@@ -364,12 +364,19 @@ keys:
 ** The daily review: SPC o v t
 On the phone it nags after 8 PM until the review is written.  In order,
 it:
-1. shows the day's facts and asks for your three lines
-2. dates the undated tasks
-3. asks what you'd keep from today's reread
-4. offers one empty note and one big note
-5. plans tomorrow's topics
-6. puts tomorrow in blocks on the calendar
+1. asks whether this morning's first thing happened: yes, partly, no
+2. shows the day's facts and asks for your three lines
+3. who you met, one by one: pick or type a name, then what it was
+   about.  Each person's note gets the day under =* Meetings=; someone
+   new gets a note.  RET on an empty name ends it.
+4. every task due today or before, one by one: done (or "they did
+   it"), tomorrow, another day, keep, drop
+5. anything new to do or delegate, one by one: what, with whom, who
+   does it (you, or them), by when
+6. on Saturday (or the first evening after, if you missed it) the
+   weekly review
+7. dates the undated tasks, asks about today's reread, offers notes,
+   plans tomorrow's topics, puts tomorrow in blocks on the calendar
 An empty answer skips; =q= stops a walk.
 
 ** Finished tasks leave after the review
@@ -378,10 +385,26 @@ moves out of tasks, projects, inbox and ideas into the =archive=
 folder.  On the Mac, the agents' finished tasks go the same way.  What
 you finished today stays until tomorrow's review.  The reviews still
 count the archived tasks' time.  =M-x archive-done= does it any time.
+The day's page starts with *Planned*: last night's first thing and
+what falls due.  On the phone's home screen, under ☀ First, *Due
+today* counts yours and what others owe you; tap it for the list.
+
+** Tasks, delegations and people
+- A task you do is =TODO=, one someone does for you is =WAITING=; both
+  have a deadline, and the person they're with is linked (=:FOR:= or
+  =:DELEGATED_TO:=).  They live in =agenda/tasks.org=.
+- =SPC o v O=: everything open: delegated (by person), yours, yours
+  for someone, by date.
+- =SPC o v S=: pick a person; what's open between you goes on the
+  clipboard as plain text, ready to paste into Telegram or mail.
+
 
 ** The weekly review: SPC o v w
-It opens once five of the week's seven dailies are written.  The
-monthly review is =SPC o v m=.
+It comes inside Saturday's daily review, in that day's page: the week's
+lines and energy, whether each first thing happened, who you met, what
+is open and late.  Then three lines: the week in one line, what to
+change, the one thing next week.  =SPC o v w= makes it now, any day;
+the old long template is =SPC o v W=.  The monthly review is =SPC o v m=.
 
 * Voice
 
