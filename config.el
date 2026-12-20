@@ -465,6 +465,7 @@
   (require 'android-homepage)
   (require 'android-launcher)            ; toolbar buttons as home-screen widgets
   (require 'emacs-home)                  ; Emacs is the launcher (emacs-home/ app)
+  (unless IS-ONYX (require 'island))     ; the island's card: tasks, people, came up
   (autoload 'boox-sync-now "boox" nil t) ; the BOOX's own background work
   (autoload 'boox-books "boox" nil t)    ; and its books
   (autoload 'boox-papers "boox" nil t)   ; and its papers

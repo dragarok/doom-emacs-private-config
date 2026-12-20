@@ -580,6 +580,9 @@ skips a line or a topic; q stops the walk.  DATE is today's review (the day turn
         (when-let* ((due (people-check-due date)))
           (with-current-buffer review (goto-char pos) (day-log--set-line "Due today" due)))
         (people-ask-tasks))
+      ;; What came up today and wasn't named on the island (island.el).
+      (when (require 'island nil t)
+        (island-name-came-ups date))
       ;; Saving it written closes it, :written: (`day-log--close-if-written').
       (with-current-buffer review (save-buffer))
       ;; The week's review, on the day the week ends or the first evening after.

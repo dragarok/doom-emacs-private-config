@@ -63,6 +63,10 @@ import java.util.concurrent.Executors;
 public class FloatService extends Service {
     private static final String CHANNEL = "clock";
     private static final File CLOCK = new File(Catalog.DIR, "clock.tsv");
+    /** What the card offers, written by Emacs (island.el): now/person/with/back lines. */
+    private static final File ISLAND = new File(Catalog.DIR, "island.tsv");
+    /** Each tap on the card, with when it was made: Emacs drains it (island-drain). */
+    private static final File QUEUE = new File(Catalog.DIR, "island-queue.tsv");
     // Voice: Emacs writes voice-ask when its toolbar's Voice button is
     // pressed, and voice-said.tsv for what a voice command did, which the
     // island says (from the island, Emacs is not on screen).
@@ -123,6 +127,12 @@ public class FloatService extends Service {
     boolean clocked;             // these three are read by StatusStrip too
     long start;          // epoch seconds, when clocked
     String task = "";    // clocked task, or the last one when idle
+    // From island.tsv: tasks to clock into, recent people, who you're with,
+    // and what "Back" returns to.  Each String[] is {id, title, hint}.
+    private final java.util.ArrayList<String[]> nowTasks = new java.util.ArrayList<>();
+    private final java.util.ArrayList<String[]> people = new java.util.ArrayList<>();
+    private String[] with, back;
+    private LinearLayout nowList, withRow;
     private String question;     // Emacs's "did you mean", while open
 
     private long usageSince = System.currentTimeMillis();
@@ -142,13 +152,15 @@ public class FloatService extends Service {
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(CHANNEL, "Clock", NotificationManager.IMPORTANCE_LOW));
         readClock();
+        readIsland();
         startForeground(1, notification());
         if (EINK) { strip = new StatusStrip(this, main); strip.attach(); }
         else if (Settings.canDrawOverlays(this)) addOverlay();
         observer = new FileObserver(Catalog.DIR.getPath(),
                                     FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
             @Override public void onEvent(int event, String path) {
-                if (CLOCK.getName().equals(path)) main.post(FloatService.this::refresh);
+                if (CLOCK.getName().equals(path) || ISLAND.getName().equals(path))
+                    main.post(FloatService.this::refresh);
                 if (Widgets.WANTED.getName().equals(path)) main.post(widgets::sync);
                 if (Reminders.FILE.getName().equals(path)) bg.execute(() -> Reminders.schedule(FloatService.this));
                 if (VOICE_ASK.getName().equals(path)) main.post(() -> listen("toolbar"));
@@ -288,6 +300,92 @@ public class FloatService extends Service {
         bg.execute(() -> Emacs.eval(this, "(emacs-home-clock-action '" + action + ")"));
     }
 
+    private void readIsland() {
+        nowTasks.clear();
+        people.clear();
+        with = null;
+        back = null;
+        try {
+            for (String line : new String(Files.readAllBytes(ISLAND.toPath()), StandardCharsets.UTF_8).split("\n")) {
+                String[] f = line.split("\t", -1);
+                if (f.length < 3) continue;
+                String[] item = {f[1], f[2], f.length > 3 ? f[3] : ""};
+                switch (f[0]) {
+                    case "now": nowTasks.add(item); break;
+                    case "person": people.add(item); break;
+                    case "with": with = item; break;
+                    case "back": back = item; break;
+                }
+            }
+        } catch (Exception e) { /* no file yet: nothing to offer */ }
+    }
+
+    /**
+     * A tap on the card: queued with the moment it was made, shown at once,
+     * then Emacs is asked to do the queue.  If Emacs is busy or not running
+     * the tap waits in the file and is done at its own time later.
+     */
+    private void tap(String action, String arg, String label) {
+        String line = System.currentTimeMillis() + "\t" + action + "\t" + (arg == null ? "" : arg) + "\n";
+        try (FileOutputStream f = new FileOutputStream(QUEUE, true)) {
+            f.write(line.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            android.util.Log.w("EmacsHome", "island queue", e);
+        }
+        press("island-" + action);
+        long now = System.currentTimeMillis() / 1000;
+        switch (action) {
+            case "go": clocked = true; task = label; start = now; break;
+            case "with": with = (with != null && with[0].equals(arg)) ? null : new String[] {arg, label, ""};
+                         if (!clocked && with != null) { clocked = true; task = label; start = now; }
+                         break;
+            case "cameup": if (clocked && back == null) back = new String[] {"", task, ""};
+                           clocked = true; start = now;
+                           task = "Came up " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+                           break;
+            case "back": if (back != null) { task = back[1]; start = now; } back = null; break;
+        }
+        setOpen(false);
+        updateIsland();
+        bg.execute(() -> Emacs.eval(this, "(island-drain-soon)"));
+    }
+
+    /** One task in the card's list: its title, and a hint (a time, "late", its project). */
+    private View nowRow(String[] t) {
+        LinearLayout row = new LinearLayout(ui);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = text(15, "sans-serif");
+        name.setText(t[1]);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setTextColor(onSurface());
+        TextView hint = text(12, "sans-serif");
+        hint.setText(t[2]);
+        hint.setSingleLine(true);
+        hint.setTextColor(t[2].equals("late") ? 0xFFE57373 : muted());
+        hint.setPadding(dp(10), 0, 0, 0);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(hint, new LinearLayout.LayoutParams(-2, -2));
+        row.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(42)));
+        row.setOnClickListener(v -> tap("go", t[0], t[1]));
+        return row;
+    }
+
+    /** A person: tap to be with them (again to end it). */
+    private TextView personChip(String[] p, boolean isWith) {
+        String first = p[1].split(" ")[0];
+        TextView t = chip(isWith ? "With " + first + "  \u2715" : first, null);
+        t.setOnClickListener(v -> tap("with", p[0], p[1]));
+        if (isWith) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(accent());
+            bg.setCornerRadius(dp(18));
+            t.setBackground(bg);
+            t.setTextColor(surface());
+        }
+        return t;
+    }
+
     /** clock.tsv is one line: clocked|idle TAB start-epoch TAB task. */
     private void readClock() {
         try {
@@ -304,6 +402,7 @@ public class FloatService extends Service {
 
     private void refresh() {
         readClock();
+        readIsland();
         updateIsland();
         if (strip != null) strip.update();
         getSystemService(NotificationManager.class).notify(1, notification());
@@ -481,8 +580,15 @@ public class FloatService extends Service {
         details = new LinearLayout(ui);
         details.setOrientation(LinearLayout.VERTICAL);
         details.setPadding(dp(20), dp(4), dp(20), dp(18));
+        nowList = new LinearLayout(ui);
+        nowList.setOrientation(LinearLayout.VERTICAL);
+        nowList.setPadding(0, 0, 0, dp(8));
+        withRow = new LinearLayout(ui);
+        withRow.setPadding(0, 0, 0, dp(10));
         details.addView(title);
         details.addView(sub);
+        details.addView(nowList);
+        details.addView(withRow);
         details.addView(buttons);
         details.setVisibility(View.GONE);
 
@@ -655,7 +761,7 @@ public class FloatService extends Service {
         bg.setCornerRadius(dp(18));
         t.setBackground(bg);
         t.setPadding(dp(4), dp(10), dp(4), dp(10));
-        t.setOnClickListener(v -> act(action));
+        if (action != null) t.setOnClickListener(v -> act(action));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1f);
         p.setMarginEnd(dp(8));
         t.setLayoutParams(p);
@@ -679,16 +785,37 @@ public class FloatService extends Service {
 
         title.setText(task.isEmpty() ? "Nothing clocked" : task);
         sub.setText(clocked ? "Clocked in · " + elapsed()
-                    : task.isEmpty() ? "Pick something to do with Flow" : "Paused");
+                    : task.isEmpty() ? "Tap a task, or who you are with" : "Paused");
+        if (with != null) sub.setText(sub.getText() + " · with " + with[1]);
+        // Tasks to clock into, one tap each; not the one running.
+        nowList.removeAllViews();
+        for (String[] t : nowTasks)
+            if (!(clocked && t[1].equals(task)) && nowList.getChildCount() < 5) nowList.addView(nowRow(t));
+        // Who you're with, or your latest people to be with.
+        withRow.removeAllViews();
+        if (with != null) withRow.addView(personChip(with, true));
+        for (String[] p : people)
+            if (withRow.getChildCount() < 3 && (with == null || !with[0].equals(p[0])))
+                withRow.addView(personChip(p, false));
+        withRow.setVisibility(withRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
         buttons.removeAllViews();
-        String[][] bs = clocked
-                ? new String[][] {{"Pause", "pause"}, {"Done", "done"},
+        String[][] bs = clocked && back != null
+                ? new String[][] {{"Back", "q:back"}, {"Pause", "pause"}, {"Done", "done"}, {"Lock", "lock"}}
+                : clocked
+                ? new String[][] {{"Came up", "q:cameup"}, {"Pause", "pause"}, {"Done", "done"},
                                   {"Cancel", "cancel"}, {"Lock", "lock"}}
                 : task.isEmpty()
-                ? new String[][] {{"Clock in", "clockin"}, {"Flow", "flow"}, {"Lock", "lock"}}
-                : new String[][] {{"Resume", "resume"}, {"Clock in", "clockin"},
-                                  {"Flow", "flow"}, {"Lock", "lock"}};
-        for (String[] b : bs) buttons.addView(chip(b[0], b[1]));
+                ? new String[][] {{"Came up", "q:cameup"}, {"Other", "clockin"}, {"Flow", "flow"}, {"Lock", "lock"}}
+                : new String[][] {{"Resume", "resume"}, {"Came up", "q:cameup"}, {"Other", "clockin"},
+                                  {"Lock", "lock"}};
+        for (String[] b : bs) {
+            if (b[1].startsWith("q:")) {
+                String a = b[1].substring(2);
+                TextView c = chip(b[0], null);
+                c.setOnClickListener(v -> tap(a, "", ""));
+                buttons.addView(c);
+            } else buttons.addView(chip(b[0], b[1]));
+        }
         paint();
         if (!opening && voice == Voice.OFF && (morph == null || !morph.isRunning())) {
             lp.width = collapsedWidth();

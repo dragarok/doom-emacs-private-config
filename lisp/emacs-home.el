@@ -314,6 +314,8 @@ Loads the day log then, a moment after, rather than at startup."
   "Called by the app on every Home press: back to whatever was open.
 Only a minibuffer is closed; the toolbar's Home button is the homepage."
   (usage-log "home" "home")
+  ;; Island taps that waited for Emacs (island.el).
+  (when (fboundp 'island-drain-soon) (island-drain-soon))
   ;; The phone closes the days; two devices writing one daily note conflict.
   (unless (bound-and-true-p IS-ONYX) (emacs-home--close-past-days))
   (when (+dashboard-buffer-p (window-buffer (selected-window)))
