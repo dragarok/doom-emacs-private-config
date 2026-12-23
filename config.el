@@ -607,6 +607,13 @@
   (autoload 'ehp-desks-open "ehp-desks" nil t)
   (map! :leader :desc "EHP live desks" "o l" #'ehp-desks-open))
 
+;; Every agent, of any kind, on one screen, and the Manager to talk to:
+;; lisp/crew.el, crew/README.org.  The same commands on the phone reach
+;; the Mac over ssh.  Voice phrases are in lisp/voice/voice-agents.el.
+(dolist (cmd '(crew-board crew-ask crew-voice-ask crew-voice-status crew-status
+               crew-pause crew-resume))
+  (autoload cmd "crew" nil t))
+
 ;; Herdr: the agents run in the Herdr server (so they outlive Emacs and are
 ;; the same ones the terminal client shows); Emacs gets a "herdr" workspace
 ;; with the TUI full-frame and the claude-workspace verbs around it.  SPC j
@@ -626,7 +633,9 @@
       (agent-time-mode 1)))
   (map! :leader
         (:prefix ("j" . "herdr")
-         :desc "Herdr workspace"                "j" #'herdr-workspace-open
+         :desc "Agents (what needs you)"        "j" #'crew-board
+         :desc "Ask the Manager"                "M" #'crew-ask
+         :desc "Herdr workspace"                "h" #'herdr-workspace-open
          :desc "Close Herdr (agents keep running)" "q" #'herdr-workspace-close
          :desc "Herdr menu"                     "SPC" #'herdr-workspace-transient
          :desc "New agent for this project"     "a" #'herdr-new-agent
@@ -701,7 +710,9 @@
   ;; The Mac's Herdr, under the SAME SPC j letters the Mac uses.
   (map! :leader
         (:prefix ("j" . "herdr (remote)")
-         :desc "Remote Herdr"                   "j" #'claude-remote-herdr-open
+         :desc "Agents (what needs you)"        "j" #'crew-board
+         :desc "Ask the Manager"                "M" #'crew-ask
+         :desc "Remote Herdr"                   "h" #'claude-remote-herdr-open
          :desc "Remote Herdr menu"              "SPC" #'claude-remote-herdr-menu
          :desc "Remote: new agent"              "a" #'claude-remote-herdr-new-agent
          :desc "Remote: add project"            "n" #'claude-remote-herdr-add-project

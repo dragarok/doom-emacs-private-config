@@ -1,0 +1,69 @@
+#+title: Agents: one screen, one Manager, any kind of agent
+#+date: 2026-12-23
+
+* The idea
+
+Every agent runs in Herdr, whatever kind it is (Claude, OpenCode, Antigravity, Pi, Hermes). You talk to one of them, the *Manager*, by voice or typing. It passes your requests to the right agent, watches all of them, and tells you only what needs you. You open an agent only when you want to watch it or talk to it yourself.
+
+| Piece | What it does | Where |
+|-------+--------------+-------|
+| Herdr | Runs every agent outside Emacs (they survive Emacs restarts), knows each one's state | =herdr= |
+| =crew= | One command for every agent: list, read, tell, wait, start, speak | =crew/crew= (on PATH as =crew=) |
+| Watcher | Every 2 s: tells the Manager when any agent finishes a turn, needs you, or has been working 30 min with no change | =crew watch=, launchd =local.crew-watch=, starts at login |
+| Manager | A Claude agent in Herdr's "manager" workspace; its rules are =crew/manager/CLAUDE.md= | =crew manager= starts it |
+| Agents screen | Every agent, what needs you first, what was said on your behalf | =SPC j j= (=lisp/crew.el=) |
+| Voice | "manager …", "what needs me", "show agents", "pause manager" | =lisp/voice/voice-agents.el= |
+
+* Everyday use
+
+- =SPC j j=: the Agents screen.
+  - *RET* opens the agent's terminal in Herdr.
+  - *t* reads what it has been doing.
+  - *s* tells it something.
+  - *a* asks the Manager.
+  - *M* opens the Manager.
+  - *n* starts a new agent: pick a project, a kind and a first message.
+  - *d* / *G* / *f* open dired, magit or a file in its project.
+  - *p* pauses the Manager.
+  - *l* shows everything said on your behalf.
+- =SPC j M= or the voice phrase "manager …": tell the Manager anything. Some examples:
+  - "tell the gulmi report agent to add the ward table";
+  - "what's TRON doing?";
+  - "start an OpenCode agent in media_optimization to compress the thumbnails";
+  - "have Gemini review the trading config".
+- "what needs me": one sentence, spoken.
+- =SPC j h=: Herdr itself. Its sidebar now leads each row with the agent's own title.
+
+The Manager speaks its answers with =crew say=. They go to the device you last spoke from, for 30 minutes after you speak. Otherwise it speaks on the Mac and sends a quiet notification to the phone.
+
+* What the Manager may do on its own
+
+- Pass on what you asked, to the agent you meant.
+- Nudge an agent *once* when it stopped short of what you asked (it skipped a check, or gave up on a fixable error).
+- Tell you when an agent needs you.
+
+It never answers an agent's permission or question: Herdr refuses to type into an agent that is waiting on one, and =crew tell= refuses before that. It never adds work, starts or stops agents unless you asked, or changes projects itself. Everything it sends is in =crew log= (=~/.local/state/crew/log.jsonl=).
+
+* From the terminal
+
+#+begin_src sh
+crew ls                          # every agent, the ones that need you first
+crew read "gulmi report"         # what it has been doing (words from its title or project work)
+crew tell oc "also run the tests"
+crew start ~/workspace/personal/gulmi_model --kind opencode --prompt "…"
+crew ask "what's going on?"      # to the Manager
+crew status --speak              # one sentence, aloud
+crew pause / crew resume         # stop / restart forwarding to the Manager
+crew log
+#+end_src
+
+Any agent can run these too, so a Claude agent can ask an OpenCode one and the other way round. They work the same for every kind (tested 2026-12-23: OpenCode on DeepSeek Flash, Antigravity, Claude Haiku).
+
+* Keeping it working
+
+- *Watcher*: =launchctl list | grep crew=. Its log is =~/.local/state/crew/watch.log=. =crew install= reinstalls it, =crew uninstall= removes it. If Herdr is down it waits and retries; it never starts Herdr.
+- *Manager gone* (closed, or Herdr restarted without it): =crew manager=, or just ask it something; =crew ask= starts it. Without a Manager, the watcher still speaks "X needs you" itself.
+- *A finished turn* is detected by Herdr's per-agent turn counter, so even a two-second turn is caught. *Needs you* comes from Herdr's reading of the screen. An approval dialog Herdr doesn't recognise shows as idle.
+- *Titles* are each agent's own session title. "(new … session)" means it hasn't named one yet.
+- *On the phone*, the same keys and phrases run =crew= on the Mac over ssh (=crew-remote-command= in crew.el). Spoken answers there use =termux-tts-speak=.
+- *Tests*: use a throwaway Herdr session, never the live one: =herdr --session NAME server= in the background, then =CREW_SESSION=NAME CREW_STATE=/tmp/x CREW_SPEAK=0 CREW_PHONE=0 crew …=.

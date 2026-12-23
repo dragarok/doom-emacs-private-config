@@ -631,6 +631,21 @@ done, with the recordings.
 
 * Agents in Herdr
 
+** One screen for every agent: SPC j j
+Every agent, of any kind (Claude, OpenCode, Antigravity, Pi, Hermes),
+the ones that need you first, each with the title it gave its own work.
+RET opens one, t reads what it did, s tells it something, n starts a new
+one, d / G / f open dired, magit or a file in its project.  Below the
+list: what was said on your behalf.  Herdr itself moved to SPC j h.
+
+** The Manager: say "manager …" or SPC j M
+One agent you talk to, by voice or typing.  It passes what you ask to
+the right agent ("tell the gulmi report agent to add the ward table"),
+hears whenever any agent finishes or needs you, nudges one that stopped
+short, and tells you aloud only what needs you.  It never answers an
+agent's permission or question for you.  "what needs me" answers in one
+spoken sentence; "pause manager" quiets it.  More in crew/README.org.
+
 ** Scroll an agent's chat with C-u and C-d
 In the Herdr buffer press ESC, then C-u / C-d to go up and down half a
 screen, or C-y / C-e for a few lines, just like the mouse wheel.  It

@@ -1,0 +1,804 @@
+#!/usr/bin/env python3
+"""crew: one handle on every coding agent running in Herdr, of any kind.
+
+Herdr runs the agents (Claude, OpenCode, Antigravity, Pi, Hermes, ...) and
+reads each one's state off its screen.  crew puts a small, stable set of
+verbs on top, the same for every kind of agent, so that you, Emacs, voice,
+and any agent can drive any other agent the same way:
+
+  crew ls                     every agent: what it is doing, what needs you first
+  crew read WHO               what an agent has been doing (Claude: its transcript)
+  crew tell WHO MESSAGE       type a message into an agent and send it
+  crew wait WHO               until it finishes or needs someone
+  crew start DIR [--kind K]   a new agent in a project
+  crew ask MESSAGE            tell the Manager (what voice and Emacs use)
+  crew say MESSAGE            speak to the user (what the Manager uses)
+  crew manager                make sure the Manager agent is running
+  crew watch                  the watcher: tells the Manager when any agent
+                              finishes, needs the user, or goes quiet
+  crew pause | resume         stop / restart forwarding to the Manager
+  crew log                    what was said on the user's behalf
+
+WHO is an agent's name, its pane id (w2:p3), or words from its title or
+project ("gulmi report").  Words that match several agents are refused
+with the list, never guessed.
+
+Nothing here answers an agent's permission or question: Herdr refuses to
+type into an agent that is waiting on one, and crew adds no way around it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE_DIR = Path(os.environ.get("CREW_STATE", Path.home() / ".local/state/crew"))
+SESSION = os.environ.get("CREW_SESSION")  # a Herdr session name; unset = the default one
+MANAGER = "manager"
+MANAGER_DIR = HERE / "manager"
+CLAUDE_PROJECTS = Path.home() / ".claude/projects"
+
+# Settled = ready for input.  Herdr says "done" for a finished turn nobody
+# has looked at yet, "idle" once seen; for supervision they are the same.
+SETTLED = {"idle", "done"}
+ORDER = {"blocked": 0, "done": 1, "working": 2, "idle": 3, "unknown": 4}
+STATUS_WORD = {"blocked": "NEEDS YOU", "done": "finished", "working": "working",
+               "idle": "idle", "unknown": "?"}
+# Titles an agent shows before it has named its session say nothing.
+EMPTY_TITLES = {"claude code", "claude", "opencode", "antigravity cli", "pi", "hermes", ""}
+
+WATCH_INTERVAL = 2.0
+BATCH_SECONDS = 20       # gather finished turns this long before waking the Manager
+STALL_SECONDS = 30 * 60  # "working" this long with no change: worth a look
+VOICE_ORIGIN_SECONDS = 30 * 60  # answer on the device the user last spoke from
+
+
+# ---------------------------------------------------------------- Herdr
+
+def herdr_bin() -> str:
+    # launchd's PATH has no Homebrew in it.
+    return os.environ.get("HERDR_BIN") or shutil.which("herdr") or "/opt/homebrew/bin/herdr"
+
+
+def herdr(*args: str, timeout: float = 30, raw: bool = False):
+    """Run a Herdr command; its JSON result, or its text when RAW."""
+    cmd = [herdr_bin()] + (["--session", SESSION] if SESSION else []) + list(args)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        try:
+            err = json.loads(proc.stderr or proc.stdout)["error"]
+            raise CrewError(f"{err.get('code')}: {err.get('message')}")
+        except (ValueError, KeyError, TypeError):
+            raise CrewError((proc.stderr or proc.stdout).strip() or f"herdr exited {proc.returncode}")
+    if raw:
+        return proc.stdout
+    return json.loads(proc.stdout)["result"]
+
+
+class CrewError(Exception):
+    pass
+
+
+_roots: dict[str, Path] = {}
+
+
+def project_root(cwd: str) -> Path:
+    if cwd not in _roots:
+        path = Path(cwd)
+        root = next((p for p in [path, *path.parents] if (p / ".git").exists()), path)
+        _roots[cwd] = root
+    return _roots[cwd]
+
+
+def project_name(cwd: str) -> str:
+    if not cwd:
+        return "?"
+    root = project_root(cwd)
+    return "~" if root == Path.home() else root.name
+
+
+def clean_title(raw: str, kind: str) -> str:
+    title = re.sub(r"^(Antigravity CLI\s*·|OC\s*\|)\s*", "", raw or "").strip()
+    if re.match(r"^\S+@\S+:", title):  # the shell's own title: the agent hasn't named its session yet
+        return ""
+    return "" if title.lower() in EMPTY_TITLES else title
+
+
+def agents() -> list[dict]:
+    """Every live agent, normalised, the ones that need the user first."""
+    out = []
+    for a in herdr("agent", "list")["agents"]:
+        cwd = a.get("cwd") or ""
+        out.append({
+            "pane": a["pane_id"],
+            "name": a.get("name"),
+            "kind": a.get("agent") or "?",
+            "status": a.get("agent_status") or "unknown",
+            "title": clean_title(a.get("terminal_title_stripped") or "", a.get("agent") or ""),
+            "cwd": cwd,
+            "project": project_name(cwd),
+            "session": (a.get("agent_session") or {}).get("value"),
+            "focused": bool(a.get("focused")),
+            "workspace": a.get("workspace_id"),
+            # Herdr counts finished turns; a rise means one finished, however short.
+            "completions": a.get("completion_seq") or 0,
+        })
+    out.sort(key=lambda a: (a["name"] != MANAGER, ORDER.get(a["status"], 9), a["project"], a["pane"]))
+    return out
+
+
+def handle(a: dict) -> str:
+    return a["name"] or a["pane"]
+
+
+def label(a: dict) -> str:
+    title = a["title"] or f"new {a['kind']} session"
+    return f"«{title}» ({a['kind']} · {a['project']} · {handle(a)})"
+
+
+def resolve(who: str, everyone: list[dict] | None = None) -> dict:
+    everyone = everyone if everyone is not None else agents()
+    for a in everyone:
+        if who in (a["name"], a["pane"]):
+            return a
+    words = [w for w in re.split(r"\W+", who.lower()) if w]
+    if not words:
+        raise CrewError("say which agent")
+    hits = [a for a in everyone
+            if all(w in " ".join([a["title"], a["project"], a["name"] or "", a["kind"], a["pane"]]).lower()
+                   for w in words)]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise CrewError(f"no agent matches {who!r}; `crew ls` lists them")
+    listing = "\n".join(f"  {handle(a):10} {label(a)}" for a in hits)
+    raise CrewError(f"{who!r} matches {len(hits)} agents; name one:\n{listing}")
+
+
+# ---------------------------------------------------------------- state files
+
+def state_path(name: str) -> Path:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return STATE_DIR / name
+
+
+def now_iso() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def append_jsonl(name: str, entry: dict) -> None:
+    with state_path(name).open("a") as f:
+        f.write(json.dumps({"ts": now_iso(), **entry}, ensure_ascii=False) + "\n")
+
+
+def read_json(name: str, default):
+    try:
+        return json.loads(state_path(name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(name: str, value) -> None:
+    path = state_path(name)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1))
+    tmp.replace(path)
+
+
+def caller() -> str | None:
+    """The agent running this command, when an agent runs it."""
+    pane = os.environ.get("HERDR_PANE_ID")
+    if not pane:
+        return None
+    try:
+        for a in agents():
+            if a["pane"] == pane:
+                return handle(a)
+    except CrewError:
+        pass
+    return None  # a plain shell, or a pane in another Herdr session: the user
+
+
+def ago(ts: float | None) -> str:
+    if not ts:
+        return ""
+    s = int(time.time() - ts)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{(s % 3600) // 60:02d}"
+    return f"{s // 86400}d"
+
+
+# ---------------------------------------------------------------- verbs
+
+def cmd_ls(args) -> None:
+    everyone = agents()
+    since = read_json("state.json", {}).get("panes", {})
+    for a in everyone:
+        a["since"] = (since.get(a["pane"]) or {}).get("since")
+    if args.json:
+        print(json.dumps(everyone, ensure_ascii=False))
+        return
+    if not everyone:
+        print("No agents running.")
+        return
+    for a in everyone:
+        status = STATUS_WORD.get(a["status"], a["status"])
+        if a["name"] == MANAGER:
+            status = "MANAGER " + status
+        print(f"{status:16} {handle(a):10} {a['project'][:18]:18} {a['title'] or '(new ' + a['kind'] + ' session)'}"
+              f"{'  · ' + ago(a['since']) if a['since'] else ''}{'  · ' + a['kind'] if a['kind'] != 'claude' else ''}")
+
+
+def cmd_board(args) -> None:
+    """Everything the Agents screen shows, in one call (Emacs, the phone)."""
+    everyone = agents()
+    since = read_json("state.json", {}).get("panes", {})
+    for a in everyone:
+        a["since"] = (since.get(a["pane"]) or {}).get("since")
+    try:
+        log = [json.loads(l) for l in state_path("log.jsonl").read_text().splitlines()[-args.n:]]
+    except (OSError, ValueError):
+        log = []
+    watcher = subprocess.run(["pgrep", "-f", "crew watch"], capture_output=True).returncode == 0
+    print(json.dumps({"agents": everyone, "log": log, "paused": state_path("paused").exists(),
+                      "watching": watcher, "now": time.time()}, ensure_ascii=False))
+
+
+def claude_transcript(a: dict) -> Path | None:
+    if a["kind"] != "claude" or not a["session"]:
+        return None
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", a["cwd"])
+    direct = CLAUDE_PROJECTS / slug / f"{a['session']}.jsonl"
+    if direct.exists():
+        return direct
+    found = list(CLAUDE_PROJECTS.glob(f"*/{a['session']}.jsonl"))
+    return found[0] if found else None
+
+
+def transcript_turns(path: Path, turns: int) -> str:
+    """The last TURNS exchanges of a Claude transcript, as plain text."""
+    lines = []
+    with path.open() as f:
+        for raw in f:
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            if e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+                continue
+            content = (e.get("message") or {}).get("content")
+            if e["type"] == "user":
+                if isinstance(content, str) and not content.startswith("<"):
+                    lines.append(("user", content.strip()))
+                elif isinstance(content, list):
+                    for part in content:
+                        if part.get("type") == "text" and not part.get("text", "").startswith("<"):
+                            lines.append(("user", part["text"].strip()))
+            else:
+                for part in content or []:
+                    if part.get("type") == "text" and part.get("text", "").strip():
+                        lines.append(("agent", part["text"].strip()))
+                    elif part.get("type") == "tool_use":
+                        detail = part.get("input") or {}
+                        hint = detail.get("command") or detail.get("file_path") or detail.get("description") or ""
+                        lines.append(("tool", f"{part.get('name')}: {str(hint)[:120]}"))
+    starts = [i for i, (who, _) in enumerate(lines) if who == "user"]
+    tail = lines[starts[-turns]:] if len(starts) >= turns else lines
+    out = []
+    for who, text in tail:
+        if who == "user":
+            out.append(f"\n## USER\n{text[:3000]}")
+        elif who == "agent":
+            out.append(f"\n## AGENT\n{text[:4000]}")
+        else:
+            out.append(f"  · {text}")
+    return "\n".join(out).strip()
+
+
+def cmd_read(args) -> None:
+    a = resolve(args.who)
+    print(f"{label(a)} — {STATUS_WORD.get(a['status'], a['status'])}")
+    path = None if args.screen else claude_transcript(a)
+    if path:
+        print(transcript_turns(path, args.turns))
+        if a["status"] == "blocked":
+            print("\n## SCREEN (waiting on someone)")
+            print(screen(a, 25))
+        return
+    print(screen(a, args.lines))
+
+
+def screen(a: dict, lines: int) -> str:
+    text = herdr("agent", "read", a["pane"], "--source", "recent-unwrapped", "--lines", str(lines), raw=True)
+    # Agents draw boxes and bars around their text; only the words matter here.
+    keep = [l.rstrip() for l in text.splitlines() if re.search(r"[^\s\u2500-\u259f\u2800-\u28ff┃╹╻│─]", l)]
+    return "\n".join(keep)
+
+
+def cmd_tell(args) -> None:
+    a = resolve(args.who)
+    text = " ".join(args.message).strip()
+    if not text:
+        raise CrewError("nothing to tell")
+    sender = args.sender or caller()
+    if sender and sender != handle(a):
+        text = f"[from {sender}] {text}"
+    if a["status"] == "blocked":
+        raise CrewError(f"{label(a)} is waiting for an answer to its own question or permission. "
+                        "Only the user answers those; not typing into it.")
+    cmd = ["agent", "prompt", a["pane"], text]
+    if args.wait:
+        cmd += ["--wait", "--timeout", str(int(args.timeout * 1000))]
+    herdr(*cmd, timeout=args.timeout + 30 if args.wait else 30)
+    append_jsonl("log.jsonl", {"kind": "tell", "from": sender or "user", "to": handle(a),
+                               "target": label(a), "text": text})
+    print(f"Sent to {label(a)}.")
+
+
+def cmd_wait(args) -> None:
+    a = resolve(args.who)
+    try:
+        herdr("agent", "wait", a["pane"], "--timeout", str(int(args.timeout * 1000)), timeout=args.timeout + 30)
+    except CrewError as e:
+        if "timeout" not in str(e):
+            raise
+    a = resolve(a["pane"])
+    print(f"{label(a)} — {STATUS_WORD.get(a['status'], a['status'])}")
+
+
+def cmd_focus(args) -> None:
+    a = resolve(args.who)
+    herdr("agent", "focus", a["pane"])
+    print(f"Focused {label(a)}.")
+
+
+def workspace_for(directory: Path, label_text: str) -> tuple[str, str]:
+    """(workspace id, root pane id) of a fresh tab in the project's workspace."""
+    for w in herdr("workspace", "list")["workspaces"]:
+        if w.get("label") == label_text:
+            r = herdr("tab", "create", "--workspace", w["workspace_id"], "--cwd", str(directory), "--no-focus")
+            return w["workspace_id"], r["root_pane"]["pane_id"]
+    r = herdr("workspace", "create", "--cwd", str(directory), "--label", label_text, "--no-focus")
+    return r["workspace"]["workspace_id"], r["root_pane"]["pane_id"]
+
+
+def unique_name(base: str) -> str:
+    taken = {a["name"] for a in agents() if a["name"]}
+    base = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")[:24] or "agent"
+    if not base[0].isalpha():
+        base = "a-" + base
+    for n in range(1, 100):
+        name = base if n == 1 else f"{base}-{n}"
+        if name not in taken:
+            return name
+    raise CrewError("no free agent name")
+
+
+def start_agent(directory: Path, kind: str, name: str | None, prompt: str | None,
+                extra: list[str], workspace_label: str | None = None) -> str:
+    directory = directory.expanduser().resolve()
+    if not directory.is_dir():
+        raise CrewError(f"{directory} is not a directory")
+    proj = workspace_label or project_name(str(directory))
+    name = name or unique_name(f"{proj}-{kind}")
+    _, pane = workspace_for(directory, proj)
+    time.sleep(0.5)  # the new shell's prompt
+    cmd = ["agent", "start", name, "--kind", kind, "--pane", pane, "--timeout", "60000"]
+    if extra:
+        cmd += ["--", *extra]
+    try:
+        herdr(*cmd, timeout=90)
+    except CrewError as e:
+        if "agent_not_ready" in str(e):
+            raise CrewError(f"{name} started in {pane} but is waiting on the user (often 'trust this "
+                            f"folder'). Open it to answer; then `crew tell {name} …`.")
+        raise
+    append_jsonl("log.jsonl", {"kind": "start", "from": caller() or "user", "to": name,
+                               "target": f"{kind} in {directory}", "text": prompt or ""})
+    if prompt:
+        herdr("agent", "prompt", name, prompt)
+    return name
+
+
+def cmd_start(args) -> None:
+    name = start_agent(Path(args.dir), args.kind, args.name, " ".join(args.prompt or []) or None, args.extra)
+    print(f"Started {name} ({args.kind}) in {args.dir}.")
+
+
+# ---------------------------------------------------------------- the user and the Manager
+
+def speak_mac(text: str) -> None:
+    if os.environ.get("CREW_SPEAK", "1") != "0" and shutil.which("say"):
+        subprocess.Popen(["say", "-r", "200", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def phone(text: str, speak: bool) -> None:
+    """A notification on the phone, read aloud when SPEAK.  Best effort, in the background."""
+    if os.environ.get("CREW_PHONE", "1") == "0":
+        return
+    host = os.environ.get("TERMUX_HOST", "100.65.204.93")
+    user = os.environ.get("TERMUX_USER", "u0_a422")
+    port = os.environ.get("TERMUX_SSH_PORT", "8022")
+    key = os.environ.get("TERMUX_SSH_KEY", str(Path.home() / ".ssh/id_termux"))
+    quoted = text.replace("'", "'\\''")
+    remote = (f"termux-notification --id crew --group crew --title 'Agents' --content '{quoted}' "
+              f"--priority high")
+    if speak:
+        remote += f"; termux-tts-speak '{quoted}'"
+    subprocess.Popen(["ssh", "-i", key, "-o", "ConnectTimeout=5", "-o", "BatchMode=yes",
+                      "-p", port, f"{user}@{host}", remote],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+def voice_origin() -> str | None:
+    o = read_json("voice-origin.json", {})
+    if o.get("at") and time.time() - o["at"] < VOICE_ORIGIN_SECONDS:
+        return o.get("device")
+    return None
+
+
+def tell_user(text: str, sender: str, log: bool = True) -> None:
+    """Say TEXT where the user is: aloud on the device they last spoke from,
+    otherwise aloud on the Mac with a quiet notification on the phone."""
+    if log:
+        append_jsonl("log.jsonl", {"kind": "say", "from": sender, "to": "user", "text": text})
+    origin = voice_origin()
+    if origin == "phone":
+        phone(text, speak=True)
+    else:
+        speak_mac(text)
+        phone(text, speak=False)
+
+
+def summary(everyone: list[dict]) -> str:
+    """One spoken sentence: who needs the user, how many are working."""
+    others = [a for a in everyone if a["name"] != MANAGER]
+    need = [a for a in others if a["status"] == "blocked"]
+    working = sum(a["status"] == "working" for a in others)
+    names = ", ".join(a["title"] or f"a new {a['kind']} agent in {a['project']}" for a in need)
+    head = (f"{len(need)} need{'s' if len(need) == 1 else ''} you: {names}. " if need
+            else "Nothing needs you. ")
+    return head + f"{working} working, {len(others)} in all."
+
+
+def cmd_status(args) -> None:
+    if args.device:
+        write_json("voice-origin.json", {"device": args.device, "at": time.time()})
+    text = summary(agents())
+    if args.speak:
+        tell_user(text, "crew", log=False)
+    print(text)
+
+
+def cmd_say(args) -> None:
+    text = " ".join(args.message).strip()
+    if text:
+        tell_user(text, caller() or "crew")
+        print("Said.")
+
+
+def manager_agent(everyone: list[dict] | None = None) -> dict | None:
+    return next((a for a in (everyone or agents()) if a["name"] == MANAGER), None)
+
+
+def ensure_manager(kind: str) -> dict:
+    found = manager_agent()
+    if found:
+        return found
+    extra = []
+    if kind == "claude":
+        # The Manager acts only through crew; any other command still asks.
+        extra = ["--allowedTools", "Bash(crew:*)"]
+    start_agent(MANAGER_DIR, kind, MANAGER, None, extra, workspace_label="manager")
+    herdr("agent", "prompt", MANAGER,
+          "You are starting. Run `crew ls` and note who is running. Say nothing to the user unless something needs them.")
+    append_jsonl("log.jsonl", {"kind": "manager", "from": "crew", "to": MANAGER, "text": f"started ({kind})"})
+    return manager_agent()
+
+
+def cmd_manager(args) -> None:
+    a = ensure_manager(args.kind)
+    print(f"Manager: {label(a)} — {STATUS_WORD.get(a['status'], a['status'])}")
+
+
+def cmd_ask(args) -> None:
+    text = " ".join(args.message).strip()
+    if not text:
+        raise CrewError("nothing to ask")
+    if args.device:
+        write_json("voice-origin.json", {"device": args.device, "at": time.time()})
+    m = ensure_manager("claude")
+    if m["status"] == "blocked":
+        raise CrewError("The Manager is waiting on you (a permission or question). Open it to answer first.")
+    via = f" (said on the {args.device})" if args.device else ""
+    herdr("agent", "prompt", m["pane"], f"[from the user{via}] {text}")
+    append_jsonl("log.jsonl", {"kind": "ask", "from": "user", "to": MANAGER, "text": text})
+    print("Told the Manager.")
+
+
+def cmd_pause(args) -> None:
+    state_path("paused").write_text(now_iso())
+    print("Paused: the Manager hears nothing new until `crew resume`.")
+
+
+def cmd_resume(args) -> None:
+    state_path("paused").unlink(missing_ok=True)
+    print("Resumed.")
+
+
+def cmd_log(args) -> None:
+    try:
+        lines = state_path("log.jsonl").read_text().splitlines()[-args.n:]
+    except OSError:
+        lines = []
+    for raw in lines:
+        e = json.loads(raw)
+        print(f"{e['ts'][11:16]} {e['kind']:7} {e.get('from', '?')} → {e.get('to', '?')}: {e.get('text', '')[:200]}")
+
+
+# ---------------------------------------------------------------- the watcher
+
+def describe(event: dict) -> str:
+    what = {"finished": "finished a turn",
+            "needs_you": "is waiting on the user (permission or question)",
+            "stalled": f"has been working {event.get('minutes', '?')} min with no change",
+            "exited": "exited",
+            "started": "started"}[event["event"]]
+    look = " — the user is looking at it" if event.get("focused") else ""
+    return f"- {event['label']} {what}{look}"
+
+
+def forward(manager: dict, events: list[dict]) -> None:
+    stamp = dt.datetime.now().strftime("%H:%M")
+    body = "\n".join(describe(e) for e in events)
+    text = (f"[crew {stamp}] {len(events)} update{'s' if len(events) != 1 else ''}:\n{body}\n"
+            "Check each one per your rules (crew read <who>).")
+    herdr("agent", "prompt", manager["pane"], text)
+    append_jsonl("log.jsonl", {"kind": "notify", "from": "crew", "to": MANAGER,
+                               "text": body})
+
+
+def cmd_watch(args) -> None:
+    saved = read_json("state.json", {}).get("panes", {})
+    panes: dict[str, dict] = {}  # pane -> what we know of it
+    pending: list[dict] = []
+    started = time.time()
+    print(f"crew watch: every {args.interval}s, state in {STATE_DIR}", flush=True)
+    while True:
+        try:
+            everyone = agents()
+        except Exception as e:  # Herdr down or restarting: keep going, quietly
+            print(f"{now_iso()} herdr: {e}", flush=True)
+            time.sleep(10)
+            continue
+        now = time.time()
+        manager = manager_agent(everyone)
+        live = set()
+        changed = False
+        for a in everyone:
+            p = a["pane"]
+            live.add(p)
+            status = "settled" if a["status"] in SETTLED else a["status"]
+            info = {"status": status, "raw": a["status"], "label": label(a), "kind": a["kind"],
+                    "project": a["project"], "title": a["title"], "name": a["name"], "focused": a["focused"]}
+            old = panes.get(p)
+            if old is None:
+                prev = saved.get(p) or {}
+                # On the watcher's first look, what already happened is not news.  An agent
+                # that appears later and has already finished a turn is.
+                baseline = (prev.get("completions", a["completions"]) if now - started < args.interval * 2
+                            else 0)
+                old = panes[p] = {**info, "since": prev.get("since", now) if prev.get("status") == status else now,
+                                  "stall_told": False, "completions": baseline, "blocked_told": status == "blocked"
+                                  and now - started < args.interval * 2}
+                changed = True
+            events = []
+            if a["completions"] > old["completions"]:
+                events.append("finished")
+            if status == "blocked" and not old["blocked_told"]:
+                events.append("needs_you")
+            if status != old["status"]:
+                old["since"] = now
+                old["stall_told"] = False
+                changed = True
+            old.update(info)
+            old["completions"] = a["completions"]
+            old["blocked_told"] = status == "blocked"
+            if (status == "working" and not old["stall_told"] and now - old["since"] > STALL_SECONDS):
+                old["stall_told"] = True
+                events.append("stalled")
+            for event in events:
+                entry = {"event": event, "label": label(a), "pane": p, "focused": a["focused"],
+                         "kind": a["kind"], "project": a["project"]}
+                if event == "stalled":
+                    entry["minutes"] = int((now - old["since"]) // 60)
+                append_jsonl("events.jsonl", entry)
+                if a["name"] != MANAGER:
+                    pending.append({**entry, "queued": now})
+                changed = True
+        for p in list(panes):
+            if p not in live:
+                gone = panes.pop(p)
+                changed = True
+                if gone.get("name") != MANAGER:
+                    append_jsonl("events.jsonl", {"event": "exited", "label": gone["label"], "pane": p})
+        if changed:
+            write_json("state.json", {"updated": now_iso(), "panes": panes})
+
+        # Wake the Manager: at once for "needs the user", after a short gather otherwise.
+        if pending and not state_path("paused").exists():
+            urgent = any(e["event"] == "needs_you" for e in pending)
+            due = urgent or now - pending[0]["queued"] >= BATCH_SECONDS
+            if manager is None:
+                # No Manager: the user still hears about anything waiting on them.
+                for e in pending:
+                    if e["event"] == "needs_you":
+                        tell_user(f"{e['label']} needs you.", "crew")
+                pending.clear()
+            elif due and manager["status"] in SETTLED:
+                try:
+                    forward(manager, merge(pending))
+                    pending.clear()
+                except Exception as e:
+                    print(f"{now_iso()} forward: {e}", flush=True)
+            # A Manager busy for a long time gets the latest 30, not a flood.
+            del pending[:-30]
+        time.sleep(args.interval)
+
+
+def merge(events: list[dict]) -> list[dict]:
+    """One line per agent and kind of event: three quick turns are one "finished"."""
+    seen, out = set(), []
+    for e in reversed(events):
+        key = (e["pane"], e["event"])
+        if key not in seen:
+            seen.add(key)
+            out.append(e)
+    return list(reversed(out))
+
+
+# ---------------------------------------------------------------- install
+
+PLIST = Path.home() / "Library/LaunchAgents/local.crew-watch.plist"
+
+
+def cmd_install(args) -> None:
+    bin_dir = Path.home() / ".local/bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    link = bin_dir / "crew"
+    if link.is_symlink() or not link.exists():
+        link.unlink(missing_ok=True)
+        link.symlink_to(Path(__file__).resolve())
+    else:
+        raise CrewError(f"{link} exists and is not our link; leaving it")
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    plist = {
+        "Label": "local.crew-watch",
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "watch"],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 10,
+        "EnvironmentVariables": {"PATH": f"{bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        "StandardOutPath": str(STATE_DIR / "watch.log"),
+        "StandardErrorPath": str(STATE_DIR / "watch.log"),
+    }
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    with PLIST.open("wb") as f:
+        plistlib.dump(plist, f)
+    uid = os.getuid()
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(PLIST)], capture_output=True)
+    subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(PLIST)], check=True)
+    print(f"Installed: {link} and the watcher ({PLIST.name}); log in {STATE_DIR / 'watch.log'}.")
+
+
+def cmd_uninstall(args) -> None:
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(PLIST)], capture_output=True)
+    PLIST.unlink(missing_ok=True)
+    print("Watcher removed.  The crew command and its state are left in place.")
+
+
+# ---------------------------------------------------------------- main
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="crew", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("ls", help="every agent, the ones that need you first")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_ls)
+
+    s = sub.add_parser("board", help="agents, recent log and state as JSON, for Emacs")
+    s.add_argument("-n", type=int, default=6)
+    s.set_defaults(fn=cmd_board)
+
+    s = sub.add_parser("read", help="what an agent has been doing")
+    s.add_argument("who")
+    s.add_argument("--turns", type=int, default=2, help="Claude: how many exchanges (default 2)")
+    s.add_argument("--lines", type=int, default=60, help="other agents: screen lines (default 60)")
+    s.add_argument("--screen", action="store_true", help="read the screen even for Claude")
+    s.set_defaults(fn=cmd_read)
+
+    s = sub.add_parser("tell", help="type a message into an agent and send it")
+    s.add_argument("who")
+    s.add_argument("message", nargs=argparse.REMAINDER)
+    s.add_argument("--wait", action="store_true")
+    s.add_argument("--timeout", type=float, default=600)
+    s.add_argument("--from", dest="sender")
+    s.set_defaults(fn=cmd_tell)
+
+    s = sub.add_parser("wait", help="until an agent finishes or needs someone")
+    s.add_argument("who")
+    s.add_argument("--timeout", type=float, default=600)
+    s.set_defaults(fn=cmd_wait)
+
+    s = sub.add_parser("focus", help="bring an agent to the front in Herdr")
+    s.add_argument("who")
+    s.set_defaults(fn=cmd_focus)
+
+    s = sub.add_parser("start", help="a new agent in a project")
+    s.add_argument("dir")
+    s.add_argument("--kind", default="claude", help="claude, opencode, agy, pi, hermes, ... (default claude)")
+    s.add_argument("--name")
+    s.add_argument("--prompt", nargs="+", help="its first message")
+    s.add_argument("extra", nargs="*", help="after --: arguments for the agent's own command")
+    s.set_defaults(fn=cmd_start)
+
+    s = sub.add_parser("ask", help="tell the Manager")
+    s.add_argument("message", nargs="+")
+    s.add_argument("--device", choices=["phone", "mac"], help="where it was said, so the answer is spoken there")
+    s.set_defaults(fn=cmd_ask)
+
+    s = sub.add_parser("status", help="one sentence: who needs you, how many are working")
+    s.add_argument("--speak", action="store_true", help="and say it aloud where the user is")
+    s.add_argument("--device", choices=["phone", "mac"], help="where it was asked")
+    s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("say", help="speak to the user")
+    s.add_argument("message", nargs="+")
+    s.set_defaults(fn=cmd_say)
+
+    s = sub.add_parser("manager", help="make sure the Manager is running")
+    s.add_argument("--kind", default="claude")
+    s.set_defaults(fn=cmd_manager)
+
+    s = sub.add_parser("watch", help="tell the Manager when agents finish or need the user")
+    s.add_argument("--interval", type=float, default=WATCH_INTERVAL)
+    s.set_defaults(fn=cmd_watch)
+
+    sub.add_parser("pause", help="stop forwarding to the Manager").set_defaults(fn=cmd_pause)
+    sub.add_parser("resume", help="forward to the Manager again").set_defaults(fn=cmd_resume)
+
+    s = sub.add_parser("log", help="what was said on the user's behalf")
+    s.add_argument("-n", type=int, default=20)
+    s.set_defaults(fn=cmd_log)
+
+    sub.add_parser("install", help="put crew on PATH and start the watcher at login").set_defaults(fn=cmd_install)
+    sub.add_parser("uninstall", help="stop the watcher").set_defaults(fn=cmd_uninstall)
+
+    args = p.parse_args()
+    try:
+        args.fn(args)
+    except CrewError as e:
+        print(f"crew: {e}", file=sys.stderr)
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print("crew: herdr did not answer in time", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

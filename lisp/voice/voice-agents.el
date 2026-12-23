@@ -35,6 +35,18 @@
 (voice-action '("send" "send it" "submit" "press enter" "enter") #'voice-send-to-agent
               :when 'remote :quiet t :name "send to agent")
 
+;; The Manager and the Agents board (crew.el): the same on the Mac and the
+;; phone.  Anything said to the Manager is answered aloud where it was said.
+(voice-action '("manager …" "ask manager …" "ask the manager …" "tell manager …" "tell the manager …")
+              #'crew-voice-ask :slot 'text :quiet t :name "ask the manager")
+(voice-action '("what needs me" "what needs me now" "agent status" "how are the agents")
+              #'crew-voice-status :quiet t :name "what needs me")
+(voice-action '("show agents" "open agents" "agent board") #'crew-board :name "show agents")
+(voice-action '("pause manager" "stop manager" "quiet manager") #'crew-pause :quiet t
+              :name "pause the manager")
+(voice-action '("resume manager" "wake manager" "wake up manager") #'crew-resume :quiet t
+              :name "resume the manager")
+
 (voice-define-domain 'agents
   :doc "Agents in Herdr and on other machines: open, flip, type, send."
   :context (lambda (_source) (and (bound-and-true-p claude-remote--machine-name) '(remote))))
