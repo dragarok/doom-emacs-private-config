@@ -37,6 +37,10 @@
 
 ;; The Manager and the Agents board (crew.el): the same on the Mac and the
 ;; phone.  Anything said to the Manager is answered aloud where it was said.
+;; Autoloaded here as well as in config.el: "update voice" reloads only
+;; the voice files, so a phone that just pulled crew.el must find it here.
+(dolist (cmd '(crew-board crew-voice-ask crew-voice-status crew-pause crew-resume))
+  (autoload cmd "crew" nil t))
 (voice-action '("manager …" "ask manager …" "ask the manager …" "tell manager …" "tell the manager …")
               #'crew-voice-ask :slot 'text :quiet t :name "ask the manager")
 (voice-action '("what needs me" "what needs me now" "agent status" "how are the agents")
